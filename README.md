@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.3
+bunx github:pradigunara/mini-swe-mcp#v0.3.4
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.3` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.4` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.3"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.4"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.3"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.4"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -488,6 +488,8 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   Also fixed the reported version, which still said `0.3.0` in `v0.3.1`.
 - `v0.3.3` frames results in XML (`<code_return format="...">`, `<ref id="...">`) and fixes a
   delimiter forgery found in `v0.3.2`: reading a file that contained `--- @@1 ---` produced two block
-  labels where only one block existed. Pin `v0.3.3` or later.
+  labels where only one block existed.
+- `v0.3.4` frames every result, not just large ones, and moves `ok`, `ms`, and `timed_out` onto the
+  opening tag. Pin `v0.3.4` or later.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
