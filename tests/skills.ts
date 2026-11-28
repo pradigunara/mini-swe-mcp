@@ -101,6 +101,14 @@ writeFileSync(
 // A multi-line description, which must not break the one-line catalogue.
 makeSkill("multiline", "name: multiline\ndescription: |\n  line one\n  line two: with colon", "# Multi");
 
+// A description long enough to be clipped, since clip() adds newlines around its
+// elision marker and that used to re-break the one-line invariant.
+makeSkill(
+  "longdesc",
+  `name: longdesc\ndescription: ${"word ".repeat(200).trim()}`,
+  "# Long",
+);
+
 const { listSkills, loadSkill, readSkillFile, runSkillScript } = await import("../src/skills.ts");
 const { ToolError } = await import("../src/workspace.ts");
 
@@ -155,6 +163,15 @@ check("does not list an unloadable directory name", !all.some((s) => s.name === 
 
 const multi = all.find((s) => s.name === "multiline");
 check("collapses a multi-line description to one line", multi !== undefined && !multi.description.includes("\n"), JSON.stringify(multi?.description));
+
+const long = all.find((s) => s.name === "longdesc");
+check("keeps a clipped description on one line", long !== undefined && !long.description.includes("\n"), JSON.stringify(long?.description));
+check("marks a clipped description as elided", long !== undefined && long.description.includes("chars elided"), JSON.stringify(long?.description));
+check(
+  "no listed description contains a newline",
+  all.every((s) => !s.description.includes("\n")),
+  JSON.stringify(all.filter((s) => s.description.includes("\n")).map((s) => s.name)),
+);
 
 console.log("\n== degraded frontmatter ==");
 const noFm = loadSkill("nofrontmatter");

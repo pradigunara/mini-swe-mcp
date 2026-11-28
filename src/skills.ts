@@ -200,7 +200,8 @@ export function listSkills(options: { includeHidden?: boolean } = {}): SkillMeta
         String(data.description ?? "").trim() ||
         String(data.metadata?.["short-description"] ?? "").trim() ||
         "(no description)";
-      const description = clip(oneLine(rawDescription), MAX_DESCRIPTION);
+      // oneLine must come last: clip() puts newlines around its elision marker.
+      const description = oneLine(clip(rawDescription, MAX_DESCRIPTION));
 
       const frontmatterName = typeof data.name === "string" ? data.name.trim() : "";
       const meta: SkillMeta = { name: entry.name, description, hidden, files: skillFiles(dir) };
