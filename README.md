@@ -228,10 +228,10 @@ more that contains a newline is replaced with a reference, and appended as liter
 ```
 path: lucia/commands/general/help-data.ts
 startLine: 1
-content: @1
+content: @@1
 totalLines: 383
 
---- @1 ---
+--- @@1 ---
 1	// Admin commands intentionally have no category here: they live behind
 2	// /adminhelp (commands/admin/adminhelp.ts)
 ```
@@ -239,6 +239,11 @@ totalLines: 383
 The reference keeps the encoded part single-line, so TOON can still pick its tabular form for arrays.
 Measured on a 120-line read of a real file: 5,839 characters became 4,921, a 15.7% saving. Most of it
 came from the line numbering rather than the escaping.
+
+The marker is doubled on purpose. A single `@1` is ordinary text, so a short string value that
+happened to equal it would be indistinguishable from a reference. If a result does contain a literal
+`@@1`-style string, lifting is skipped for that result and the escaped encoding is used, so a
+reference can never be ambiguous.
 
 Two related decisions:
 

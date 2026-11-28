@@ -20,20 +20,39 @@ export type Rendered = {
  */
 const BLOCK_MIN_CHARS = 200;
 
+/**
+ * Reference marker. The doubled `@` is deliberate: a single `@1` is ordinary
+ * text (an npm scope, a decorator, a diff hunk), so a short string that happened
+ * to equal it would be indistinguishable from a reference. `@@1` is rare enough
+ * that the two never collide in practice.
+ */
+const BLOCK_REF = /^@@\d+$/;
+
 type Block = { id: string; text: string };
+
+type Lifted = { shaped: unknown; blocks: Block[]; collision: boolean };
 
 /**
  * Replace liftable strings with a short reference, keeping the encoding
  * single-line so TOON can still choose its tabular form.
+ *
+ * A short string that already looks like a reference would be ambiguous with a
+ * real one, so that case is reported as a collision and the caller falls back to
+ * the escaped encoding. Correctness beats the size win on the rare result that
+ * trips this.
  */
-function liftBlocks(value: unknown): { shaped: unknown; blocks: Block[] } {
+function liftBlocks(value: unknown): Lifted {
   const blocks: Block[] = [];
   const seen = new WeakSet<object>();
+  let collision = false;
 
   const walk = (node: unknown): unknown => {
     if (typeof node === "string") {
-      if (node.length < BLOCK_MIN_CHARS || !node.includes("\n")) return node;
-      const id = `@${blocks.length + 1}`;
+      if (node.length < BLOCK_MIN_CHARS || !node.includes("\n")) {
+        if (BLOCK_REF.test(node)) collision = true;
+        return node;
+      }
+      const id = `@@${blocks.length + 1}`;
       blocks.push({ id, text: node });
       return id;
     }
@@ -46,7 +65,8 @@ function liftBlocks(value: unknown): { shaped: unknown; blocks: Block[] } {
     return out;
   };
 
-  return { shaped: walk(value), blocks };
+  const shaped = walk(value);
+  return { shaped, blocks, collision };
 }
 
 /** Append the lifted text, labelled with the reference that points at it. */
@@ -99,15 +119,24 @@ export function renderResult(value: unknown): Rendered {
     return { text, format: "text", rejectedLength: 0 };
   }
 
-  const { shaped, blocks } = liftBlocks(value);
-  const json = safeJson(shaped);
+  const { shaped, blocks, collision } = liftBlocks(value);
+  // On a collision, encode the original value escaped rather than risk an
+  // ambiguous reference.
+  const target = collision ? value : shaped;
+  const json = safeJson(target);
 
   let toon: string;
   try {
-    toon = encode(shaped);
+    toon = encode(target);
   } catch {
     // A value TOON cannot represent still renders as JSON.
     return { text: withBlocks(json, blocks), format: "json", rejectedLength: 0 };
+  }
+
+  if (collision) {
+    return toon.length < json.length
+      ? { text: toon, format: "toon", rejectedLength: json.length }
+      : { text: json, format: "json", rejectedLength: toon.length };
   }
 
   return toon.length < json.length

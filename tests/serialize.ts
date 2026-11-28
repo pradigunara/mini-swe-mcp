@@ -78,8 +78,8 @@ const fileOut = renderResult(fileResult);
 
 check("keeps the text literal", fileOut.text.includes("export const value60 = 60;"), fileOut.text.slice(0, 120));
 check("does not escape newlines", !fileOut.text.includes("\\n"), fileOut.text.slice(0, 200));
-check("references the block", fileOut.text.includes("@1"), fileOut.text.slice(0, 200));
-check("labels the block", fileOut.text.includes("--- @1 ---"), fileOut.text.slice(0, 200));
+check("references the block", fileOut.text.includes("@@1"), fileOut.text.slice(0, 200));
+check("labels the block", fileOut.text.includes("--- @@1 ---"), fileOut.text.slice(0, 200));
 check(
   "keeps every line of the file",
   lines.every((line) => fileOut.text.includes(line)),
@@ -92,11 +92,24 @@ console.log(
 
 // Multiple large strings each get their own reference.
 const two = renderResult({ first: "a\n".repeat(200), second: "b\n".repeat(200) });
-check("lifts each large string separately", two.text.includes("@1") && two.text.includes("@2"), two.text.slice(0, 200));
+check("lifts each large string separately", two.text.includes("@@1") && two.text.includes("@@2"), two.text.slice(0, 200));
 
 // A short multi-line string is not worth the indirection.
 const short = renderResult({ note: "alpha\nbeta" });
-check("leaves a short multi-line string inline", !short.text.includes("@1"), short.text);
+check("leaves a short multi-line string inline", !short.text.includes("@@1"), short.text);
+
+console.log("\n== a reference cannot be confused with literal text ==");
+// A literal "@1" next to a real block used to be indistinguishable from the
+// reference itself, because both rendered as `key: @1`.
+const literal = renderResult({ literal: "@1", body: "x\n".repeat(150) });
+check("a literal @1 stays literal", literal.text.includes('"@1"') || literal.text.includes("literal: @1"), literal.text.slice(0, 120));
+check("a literal @1 is not treated as a reference", literal.text.includes("@@1"), literal.text.slice(0, 160));
+
+// The doubled marker is unlikely but not impossible, so a real collision falls
+// back to the escaped encoding instead of emitting an ambiguous reference.
+const collide = renderResult({ literal: "@@1", body: "y\n".repeat(150) });
+check("falls back when a literal matches the marker", !collide.text.includes("--- @@1 ---"), collide.text.slice(0, 120));
+check("keeps the large text in a collision", collide.text.includes("\\n"), collide.text.slice(0, 120));
 
 console.log("\n== scalars pass through untouched ==");
 check("string is not encoded", renderResult("plain text").text === "plain text");

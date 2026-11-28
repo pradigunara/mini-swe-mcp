@@ -137,8 +137,8 @@ export function createServer(): McpServer {
         "Tool failures throw errors with a `code`, so you can catch and branch. Return a value " +
         "to get it back; structured results are encoded as TOON or JSON, whichever is smaller, " +
         "and the block is labelled with the format. Text of 200+ characters with newlines is " +
-        "moved out to a literal block: the field holds a `@1`-style reference and the block " +
-        "labelled `--- @1 ---` follows. `console.log` output is captured.\n\n" +
+        "moved out to a literal block: the field holds a `@@1`-style reference and the block " +
+        "labelled `--- @@1 ---` follows. `console.log` output is captured.\n\n" +
         API_DOC,
       inputSchema: z.object({
         code: z
