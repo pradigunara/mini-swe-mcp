@@ -1,6 +1,6 @@
 {
   "name": "mini-swe-mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "MCP server exposing a shell-free command tool and a JavaScript code sandbox to external agents",
   "type": "module",
   "bin": {
@@ -16,10 +16,11 @@
   "scripts": {
     "start": "bun run src/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun run tests/unit.ts && bun run tests/root.ts && bun run tests/smoke.ts"
+    "test": "bun run tests/unit.ts && bun run tests/serialize.ts && bun run tests/root.ts && bun run tests/smoke.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
+    "@toon-format/toon": "^4.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

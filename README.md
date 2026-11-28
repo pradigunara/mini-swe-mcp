@@ -30,14 +30,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.2.1
+bunx github:pradigunara/mini-swe-mcp#v0.2.2
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.2.1` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.2.2` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -86,7 +86,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.2.1"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.2.2"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -106,7 +106,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.2.1"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.2.2"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -170,6 +170,43 @@ for (const f of tools.glob("**/*.ts")) {
 }
 return results;
 ```
+
+### Output encoding
+
+Results from `code` are encoded to cost as few tokens as possible. Two encodings are produced and the
+shorter one wins; the block is labelled `result toon`, `result json`, or plain `result` for a string.
+
+Pretty-printed JSON is never used. It is the most expensive option and the indentation buys a model
+nothing, so dropping it alone accounts for much of the saving.
+
+TOON (`@toon-format/toon`) hoists object keys into a single header, which pays off on uniform arrays:
+
+```
+[3]{file,line,text}:
+  src/a.ts,1,alpha
+  src/b.ts,2,beta
+  src/c.ts,3,gamma
+```
+
+Measured on this repository, comparing v0.2.1 output to the current encoding:
+
+| Result | Items | Before | After | Encoding | Saved |
+| --- | --- | --- | --- | --- | --- |
+| `grep("export ", {path:"src"})` | 40 | 4787 | 2902 | toon | 39% |
+| `grep("const ", {path:"src"})` | 105 | 12766 | 7831 | toon | 39% |
+| `glob("**/*.ts")` | 15 | 301 | 229 | toon | 24% |
+| `listDir(".")` | — | 921 | 537 | json | 42% |
+| **total** | | **18775** | **11499** | | **39%** |
+
+TOON is not a blanket win, which is why the choice is measured rather than assumed. On irregular or
+deeply nested data it is *larger* than compact JSON, because its indentation costs more than braces:
+
+```js
+return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
+// compact json: 40 chars   toon: 58 chars   -> json chosen
+```
+
+Scalars are returned untouched: a string result is not wrapped or encoded.
 
 ## Security model
 
@@ -239,6 +276,7 @@ bun run tests/unit.ts       # behavioral tests, no MCP transport
 bun run tests/smoke.ts      # end to end over stdio
 ```
 
+`tests/serialize.ts` covers the encoding choice, including that irregular nesting falls back to JSON.
 `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file tools, and
 the sandbox (including that a runaway loop is killed and that host access from the worker is possible
 by design). `tests/root.ts` covers root resolution, including the refusal to start with a root of `/`
@@ -254,6 +292,7 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
+| `src/serialize.ts` | Picks TOON or compact JSON per result, whichever is shorter. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
 
@@ -261,5 +300,6 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 
 - `v0.1.0` is the original Python implementation (`uv tool install git+...`), kept as a tag for
   reference. It exposed 7 tools and executed bash through a shell with a regex denylist.
+- `v0.2.2` added per-result encoding selection (TOON or compact JSON).
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

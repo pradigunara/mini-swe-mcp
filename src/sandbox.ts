@@ -1,4 +1,5 @@
-import { ToolError, workspaceRoot } from "./workspace.ts";
+import { renderResult } from "./serialize.ts";
+import { ToolError, clip, workspaceRoot } from "./workspace.ts";
 
 export const DEFAULT_CODE_TIMEOUT = 60;
 export const MAX_CODE_TIMEOUT = 300;
@@ -78,9 +79,11 @@ export function formatCodeResult(result: CodeResult): string {
     parts.push(`--- logs ---\n${result.logs.join("\n")}`);
   }
   if (result.ok) {
-    const rendered =
-      typeof result.result === "string" ? result.result : JSON.stringify(result.result, null, 2);
-    parts.push(`--- result ---\n${rendered ?? "null"}`);
+    const rendered = renderResult(result.result);
+    // Name the format only when it is not plain text, so the model knows how to
+    // read the block without paying for a header on every string result.
+    const label = rendered.format === "text" ? "result" : `result ${rendered.format}`;
+    parts.push(`--- ${label} ---\n${clip(rendered.text)}`);
   } else if (result.error) {
     const code = result.error.code ? `${result.error.code}: ` : "";
     parts.push(`--- error ---\n${code}${result.error.message}`);

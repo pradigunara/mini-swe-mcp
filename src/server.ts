@@ -54,8 +54,10 @@ export function createServer(): McpServer {
       description:
         "Run JavaScript with the workspace tool API in scope. Prefer this over run for " +
         "multi-step work: loops, conditionals, and calls that compose. Tool failures throw " +
-        "errors with a `code`, so you can catch and branch. Return a value to get it back as JSON. " +
-        `console.log output is captured.\n\n${API_DOC}`,
+        "errors with a `code`, so you can catch and branch. Return a value to get it back; " +
+        "structured results are encoded as TOON or JSON, whichever is smaller, and the block " +
+        "is labelled with the format. `console.log` output is captured.\n\n" +
+        API_DOC,
       inputSchema: z.object({
         code: z
           .string()

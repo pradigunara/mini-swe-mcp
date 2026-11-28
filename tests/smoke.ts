@@ -53,6 +53,16 @@ await call("code", {
 });
 await call("code", { code: `try { tools.readFile("../../etc/passwd"); } catch (e) { return e.code; }` });
 
+// Tabular results should come back as TOON, and the label should say so.
+const tabular = await call("code", {
+  code: `return [
+  { file: "src/a.ts", line: 1, text: "alpha" },
+  { file: "src/b.ts", line: 2, text: "beta" },
+  { file: "src/c.ts", line: 3, text: "gamma" },
+];`,
+});
+console.log(`\n[tabular uses toon] ${tabular.includes("result toon") ? "yes" : "NO"}`);
+
 await client.close();
 rmSync(ROOT, { recursive: true, force: true });
 console.log("\nSMOKE PASSED");
