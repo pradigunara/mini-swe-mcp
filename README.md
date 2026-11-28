@@ -35,10 +35,26 @@ Nothing is published to npm; `github:` is the distribution channel.
 
 ## Client configuration
 
-`MINI_SWE_MCP_ROOT` sets the workspace root. Every path argument must resolve inside it.
+### How the workspace root is chosen
 
-Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS,
-`~/.config/Claude/claude_desktop_config.json` on Linux):
+The root decides which paths are reachable, so it matters more than any other setting. It is
+resolved in this order:
+
+1. **`MINI_SWE_MCP_ROOT`**, if set. Always wins, and is never second-guessed.
+2. **The nearest real git root above the current directory**, if the server was started inside a
+   repository. A `.git` directory without a `HEAD` does not count, so a stray empty `.git` in a temp
+   directory cannot silently widen the workspace.
+3. **The current directory**, otherwise.
+
+MCP clients and proxies choose the server's cwd, not you, so step 3 is a fallback rather than a
+design. If the server would end up using `/` or your home directory, it **refuses to start**, because
+"paths cannot escape the root" is meaningless when the root is everything. Set the variable instead.
+
+For the same reason, `MINI_SWE_MCP_ROOT` is the recommended way to configure this. The protocol-native
+alternative, MCP `roots`, is deprecated as of protocol version `2026-07-28` (SEP-2577) and is not
+forwarded by simple stdio proxies, so configuration is the documented replacement.
+
+### Claude Desktop / Cursor (direct stdio)
 
 ```json
 {
@@ -46,7 +62,7 @@ Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json
     "mini-swe": {
       "command": "bunx",
       "args": ["github:pradigunara/mini-swe-mcp"],
-      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects" }
+      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
 }
@@ -55,8 +71,29 @@ Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json
 Cursor (`.cursor/mcp.json`) uses the same `mcpServers` shape. `bunx` caches the package after the
 first run, so startup is fast on subsequent launches.
 
-The server speaks **stdio only**. It opens no network port, so there is no transport auth to
-configure, and no way to reach it from another machine.
+### mcp-superassistant-proxy (stdio to SSE)
+
+When you front this server with a proxy that re-exports it over SSE, the proxy sets the child
+process's cwd and environment. Pass the root through `env` in the proxy's `config.json`:
+
+```json
+{
+  "mcpServers": {
+    "mini-swe": {
+      "command": "bunx",
+      "args": ["github:pradigunara/mini-swe-mcp"],
+      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
+    }
+  }
+}
+```
+
+```bash
+npx -y @srbhptl39/mcp-superassistant-proxy@latest --config ./config.json --outputTransport sse
+```
+
+Then read the SSE security section below before you use it. The proxy converts a local-only server
+into a network endpoint, which is a different threat model.
 
 ## Usage
 
@@ -139,6 +176,32 @@ Read this before pointing it at a directory you care about.
 For real isolation, run the server inside a container with only the workspace bind-mounted, and point
 `MINI_SWE_MCP_ROOT` at the mount path. That is the only measure here that constrains a determined caller.
 
+### If you put an SSE proxy in front of it
+
+This server is stdio only. A proxy such as `mcp-superassistant-proxy` exposes it over SSE so a browser
+extension can reach it, and that turns a local process into a **network endpoint with no
+authentication**. Verified against `@srbhptl39/mcp-superassistant-proxy` 0.1.9:
+
+- It binds `localhost` by default, which keeps it off the LAN. Keep it that way; do not pass `--host 0.0.0.0`.
+- **CORS is enabled for all origins (`*`) by default.** Any web page you visit can therefore call your
+  tools from JavaScript. There is no token check.
+- A cross-origin `tools/call` from `Origin: https://evil.example` returned
+  `{"content":[{"type":"text","text":"exit_code=0 cwd=. ms=4\nadiguna"}]}`. That is a command executed
+  on this machine, triggered by a foreign origin.
+
+If you run the proxy, constrain it:
+
+```bash
+npx -y @srbhptl39/mcp-superassistant-proxy@latest \
+  --config ./config.json \
+  --outputTransport sse \
+  --host localhost \
+  --cors "http://localhost:3000"
+```
+
+Replace the origin with the one your client actually uses, and stop the proxy when you are done. The
+proxy has no auth of its own, so origin restriction is the only control available at that layer.
+
 ## Develop
 
 ```bash
@@ -153,7 +216,8 @@ bun run tests/smoke.ts      # end to end over stdio
 
 `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file tools, and
 the sandbox (including that a runaway loop is killed and that host access from the worker is possible
-by design). `tests/smoke.ts` spawns the real server and drives it as an MCP client.
+by design). `tests/root.ts` covers root resolution, including the refusal to start with a root of `/`
+or your home directory. `tests/smoke.ts` spawns the real server and drives it as an MCP client.
 
 ## Layout
 
@@ -163,6 +227,7 @@ by design). `tests/smoke.ts` spawns the real server and drives it as an MCP clie
 | `src/server.ts` | MCP wiring: two `registerTool` calls. |
 | `src/command.ts` | Tokenizer, argv validation, shell-free execution. |
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
+| `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |

@@ -5,8 +5,7 @@ import * as z from "zod/v4";
 import { API_DOC } from "./api.ts";
 import { DEFAULT_TIMEOUT, MAX_TIMEOUT, formatRun, runCommand } from "./command.ts";
 import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
-import { ToolError } from "./workspace.ts";
-import { workspaceRoot } from "./workspace.ts";
+import { ToolError, assertUsableRoot, rootSource, workspaceRoot } from "./workspace.ts";
 
 function errorText(error: unknown): string {
   if (error instanceof ToolError) return `${error.code}: ${error.message}`;
@@ -76,7 +75,8 @@ export function createServer(): McpServer {
 }
 
 export async function main(): Promise<void> {
+  assertUsableRoot();
   const server = createServer();
   await server.connect(new StdioServerTransport());
-  console.error(`mini-swe-mcp: workspace root ${workspaceRoot()}`);
+  console.error(`mini-swe-mcp: workspace root ${workspaceRoot()} (from ${rootSource})`);
 }
