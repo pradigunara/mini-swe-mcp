@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.1
+bunx github:pradigunara/mini-swe-mcp#v0.3.2
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.1` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.2` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.1"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.2"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.1"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.2"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -463,6 +463,9 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.3.1` fixed the bugs a review found in `v0.3.0`: symlinked skill directories, a symlinked
   `SKILL.md` readable from outside the skill, a symlinked script escaping `scripts/`, `list`
   advertising names that `load` rejected, and one unreadable skill hiding the whole catalogue. Pin
-  `v0.3.1`; do not pin `v0.3.0`.
+  `v0.3.1` or later; do not pin `v0.3.0`.
+- `v0.3.2` cut the token cost of large results: multi-line text is lifted out of the encoding instead
+  of escaped, line numbers lost their width padding, and ANSI colour is stripped from command output.
+  Also fixed the reported version, which still said `0.3.0` in `v0.3.1`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
