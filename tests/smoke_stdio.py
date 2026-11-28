@@ -1,6 +1,14 @@
-"""End-to-end smoke test: spawn the server over stdio and call real tools."""
+"""End-to-end smoke test: spawn the server over stdio and call real tools.
+
+Defaults to the dev entry point (`uv run mini-swe-mcp`). To test an installed
+binary instead, override the command:
+
+    SMOKE_COMMAND=mini-swe-mcp uv run python tests/smoke_stdio.py
+"""
+
 import asyncio
 import os
+import shlex
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -9,8 +17,12 @@ ROOT = os.environ.get("SMOKE_ROOT", "/tmp/mcpws")
 
 
 async def main() -> None:
+    command = os.environ.get("SMOKE_COMMAND", "uv run mini-swe-mcp")
+    argv = shlex.split(command)
     params = StdioServerParameters(
-        command="uv", args=["run", "mini-swe-mcp"], env=os.environ | {"MINI_SWE_MCP_ROOT": ROOT}
+        command=argv[0],
+        args=argv[1:],
+        env=os.environ | {"MINI_SWE_MCP_ROOT": ROOT},
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:

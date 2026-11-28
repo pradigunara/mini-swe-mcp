@@ -48,6 +48,15 @@ uv tool uninstall mini-swe-mcp
 
 Requires Python 3.13+. `uv` fetches a suitable interpreter automatically.
 
+To hack on it locally instead:
+
+```bash
+git clone https://github.com/pradigunara/mini-swe-mcp
+cd mini-swe-mcp
+uv sync
+uv run mini-swe-mcp
+```
+
 ## Client configuration
 
 `MINI_SWE_MCP_ROOT` sets the workspace root. Every path argument must resolve inside it.
@@ -66,8 +75,8 @@ Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json
 }
 ```
 
-If `mini-swe-mcp` is not on the `PATH` your client inherits, give the absolute path instead
-(`uv tool dir --bin` prints the directory):
+If `mini-swe-mcp` is not on the `PATH` your client inherits, give the absolute path instead.
+`uv` installs executables to `~/.local/bin` by default; `uv tool dir --bin` prints the directory.
 
 ```json
 {
@@ -113,10 +122,16 @@ For real isolation, run the server in a container with only the workspace bind-m
 ## Verify
 
 ```bash
+mkdir -p /tmp/mcpws && printf 'alpha\nbeta\n' > /tmp/mcpws/notes.txt
 SMOKE_ROOT=/tmp/mcpws uv run python tests/smoke_stdio.py
 ```
 
 Spawns the server over stdio, lists tools, and exercises a call, a blocked command, and a path escape.
+To test an installed binary instead of the dev entry point:
+
+```bash
+SMOKE_COMMAND=mini-swe-mcp SMOKE_ROOT=/tmp/mcpws uv run python tests/smoke_stdio.py
+```
 
 ## Notes
 
