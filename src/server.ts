@@ -3,7 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 
 import { API_DOC } from "./api.ts";
-import { DEFAULT_TIMEOUT, MAX_TIMEOUT, formatBash, runBash } from "./bash.ts";
+import { DEFAULT_TIMEOUT, MAX_TIMEOUT, formatRun, runCommand } from "./command.ts";
 import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
 import { ToolError } from "./workspace.ts";
 import { workspaceRoot } from "./workspace.ts";
@@ -18,7 +18,7 @@ export function createServer(): McpServer {
   const server = new McpServer({ name: "mini-swe-mcp", version: "0.2.0" });
 
   server.registerTool(
-    "bash",
+    "run",
     {
       description:
         "Execute ONE command on the host and return its combined output. No shell is invoked: " +
@@ -26,7 +26,7 @@ export function createServer(): McpServer {
         "Pass cwd instead of using cd, and use the code tool to compose calls. " +
         "stdin is unavailable.",
       inputSchema: z.object({
-        command: z.string().describe("The shell command to run"),
+        command: z.string().describe("The command and its arguments, e.g. `git status`"),
         cwd: z.string().default(".").describe("Working directory, relative to the workspace root"),
         timeout: z
           .number()
@@ -37,7 +37,7 @@ export function createServer(): McpServer {
     },
     async ({ command, cwd, timeout }) => {
       try {
-        return { content: [{ type: "text", text: formatBash(await runBash(command, { cwd, timeout })) }] };
+        return { content: [{ type: "text", text: formatRun(await runCommand(command, { cwd, timeout })) }] };
       } catch (error) {
         return { content: [{ type: "text", text: errorText(error) }] };
       }
@@ -48,7 +48,7 @@ export function createServer(): McpServer {
     "code",
     {
       description:
-        "Run JavaScript with the workspace tool API in scope. Prefer this over bash for " +
+        "Run JavaScript with the workspace tool API in scope. Prefer this over run for " +
         "multi-step work: loops, conditionals, and calls that compose. Tool failures throw " +
         "errors with a `code`, so you can catch and branch. Return a value to get it back as JSON. " +
         `console.log output is captured.\n\n${API_DOC}`,

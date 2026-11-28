@@ -44,7 +44,7 @@ const FORBIDDEN_PROGRAMS = new Map<string, string>([
   ["exec", "shell chaining"],
 ]);
 
-export type BashResult = {
+export type RunResult = {
   code: number;
   output: string;
   timedOut: boolean;
@@ -66,7 +66,7 @@ export function tokenize(command: string): string[] {
     throw new ToolError(
       "BAD_ARGUMENT",
       `shell operators are not supported (found: ${found}). ` +
-        "bash runs one command with no shell, so chaining, redirection, expansion, and " +
+        "This tool runs one command with no shell, so chaining, redirection, expansion, and " +
         "globbing are unavailable. Use the code tool to compose calls, tools.glob for " +
         "globbing, and the cwd argument instead of cd.",
     );
@@ -148,10 +148,10 @@ function groupLeaderPrefix(): string[] {
  *    cannot stall the read.
  *  - A timeout kills the whole process group, leaving no orphans.
  */
-export async function runBash(
+export async function runCommand(
   command: string,
   options: { cwd?: string; timeout?: number } = {},
-): Promise<BashResult> {
+): Promise<RunResult> {
   const argv = tokenize(command);
   validateArgv(argv);
 
@@ -220,7 +220,7 @@ export async function runBash(
   }
 }
 
-export function formatBash(result: BashResult): string {
+export function formatRun(result: RunResult): string {
   const header =
     `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
     (result.timedOut ? " note=timed out; process group killed" : "");

@@ -15,7 +15,7 @@ writeFileSync(`${ROOT}/notes.txt`, "alpha\nbeta\ngamma\nbeta\n");
 writeFileSync(`${ROOT}/sub/app.ts`, "const x = 1;\nconsole.log(x);\n");
 symlinkSync("/etc/passwd", `${ROOT}/escape_link`);
 
-const { runBash } = await import("../src/bash.ts");
+const { runCommand } = await import("../src/command.ts");
 const { editFile, glob, grep, listDir, readFile, writeFile } = await import("../src/tools.ts");
 const { runCode, formatCodeResult } = await import("../src/sandbox.ts");
 const { ToolError, configureRoot } = await import("../src/workspace.ts");
@@ -42,39 +42,39 @@ async function expectThrow(label: string, fn: () => unknown | Promise<unknown>, 
   }
 }
 
-console.log("\n== bash: no shell ==");
-const echo = await runBash("echo hello");
+console.log("\n== run: no shell ==");
+const echo = await runCommand("echo hello");
 check("runs a single command", echo.code === 0 && echo.output.includes("hello"), echo.output);
 check("reports argv", echo.argv.join(" ") === "echo hello", JSON.stringify(echo.argv));
 
-const quoted = await runBash('printf %s "a b"');
+const quoted = await runCommand('printf %s "a b"');
 check("tokenizes quoted arguments", quoted.output.trim() === "a b", JSON.stringify(quoted.output));
 
 // The whole point of dropping the shell: these are rejected as argv, not parsed.
-await expectThrow("rejects semicolon chaining", () => runBash("echo hi; sudo id"), "BAD_ARGUMENT");
-await expectThrow("rejects && chaining", () => runBash("echo hi && id"), "BAD_ARGUMENT");
-await expectThrow("rejects pipes", () => runBash("ls | head"), "BAD_ARGUMENT");
-await expectThrow("rejects redirects", () => runBash("echo x > out.txt"), "BAD_ARGUMENT");
-await expectThrow("rejects command substitution", () => runBash("echo $(id -un)"), "BAD_ARGUMENT");
-await expectThrow("rejects backticks", () => runBash("echo `id -un`"), "BAD_ARGUMENT");
-await expectThrow("rejects glob expansion", () => runBash("ls *.txt"), "BAD_ARGUMENT");
+await expectThrow("rejects semicolon chaining", () => runCommand("echo hi; sudo id"), "BAD_ARGUMENT");
+await expectThrow("rejects && chaining", () => runCommand("echo hi && id"), "BAD_ARGUMENT");
+await expectThrow("rejects pipes", () => runCommand("ls | head"), "BAD_ARGUMENT");
+await expectThrow("rejects redirects", () => runCommand("echo x > out.txt"), "BAD_ARGUMENT");
+await expectThrow("rejects command substitution", () => runCommand("echo $(id -un)"), "BAD_ARGUMENT");
+await expectThrow("rejects backticks", () => runCommand("echo `id -un`"), "BAD_ARGUMENT");
+await expectThrow("rejects glob expansion", () => runCommand("ls *.txt"), "BAD_ARGUMENT");
 
-await expectThrow("blocks sudo as argv[0]", () => runBash("sudo id"), "BLOCKED");
-await expectThrow("blocks shell re-entry", () => runBash("sh -c id"), "BLOCKED");
-await expectThrow("blocks env wrapper", () => runBash("env FOO=1 id"), "BLOCKED");
-await expectThrow("blocks find -exec", () => runBash("find . -name x -exec id ;"), "BAD_ARGUMENT");
-await expectThrow("blocks dd to raw disk", () => runBash("dd if=/dev/zero of=/dev/sda"), "BLOCKED");
-await expectThrow("rejects cwd escape", () => runBash("ls", { cwd: "/etc" }), "ESCAPES_ROOT");
+await expectThrow("blocks sudo as argv[0]", () => runCommand("sudo id"), "BLOCKED");
+await expectThrow("blocks shell re-entry", () => runCommand("sh -c id"), "BLOCKED");
+await expectThrow("blocks env wrapper", () => runCommand("env FOO=1 id"), "BLOCKED");
+await expectThrow("blocks find -exec", () => runCommand("find . -name x -exec id +"), "BLOCKED");
+await expectThrow("blocks dd to raw disk", () => runCommand("dd if=/dev/zero of=/dev/sda"), "BLOCKED");
+await expectThrow("rejects cwd escape", () => runCommand("ls", { cwd: "/etc" }), "ESCAPES_ROOT");
 
-const allowed = await runBash("rm -rf sub");
+const allowed = await runCommand("rm -rf sub");
 check("allows ordinary rm -rf", allowed.code === 0, allowed.output);
 mkdirSync(`${ROOT}/sub`, { recursive: true });
 writeFileSync(`${ROOT}/sub/app.ts`, "const x = 1;\nconsole.log(x);\n");
 
-const timed = await runBash("sleep 100", { timeout: 1 });
+const timed = await runCommand("sleep 100", { timeout: 1 });
 check("kills on timeout", timed.timedOut && timed.ms < 4000, `ms=${timed.ms}`);
 
-const missing = await runBash("definitely-not-a-real-binary-xyz");
+const missing = await runCommand("definitely-not-a-real-binary-xyz");
 check("reports a missing binary", missing.code === 127, `${missing.code} ${missing.output}`);
 
 console.log("\n== file tools ==");
@@ -134,6 +134,19 @@ check("captures console output", logged.ok && logged.logs.some((l) => l.includes
 
 const loop = await runCode("while (true) {}", 1);
 check("terminates runaway loop", loop.timedOut && loop.ms < 4000, `ms=${loop.ms}`);
+
+const bareRun = await runCode(`const r = await run("echo bare-global"); return r.output.trim();`);
+check("exposes run as a bare global", bareRun.ok && bareRun.result === "bare-global", JSON.stringify(bareRun.result));
+
+const composedRun = await runCode(`
+  const out = [];
+  for (const f of tools.glob("**/*.ts")) {
+    const r = await tools.run("wc -l " + f);
+    out.push({ f, lines: r.output.trim() });
+  }
+  return out;
+`);
+check("composes run inside a loop", composedRun.ok && Array.isArray(composedRun.result), formatCodeResult(composedRun));
 
 const thrown = await runCode(`throw new Error("boom");`);
 check("reports thrown errors", !thrown.ok && thrown.error?.message === "boom", JSON.stringify(thrown.error));

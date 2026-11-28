@@ -3,7 +3,7 @@
  *
  * This is a separate worker rather than the server's main thread for one reason:
  * a runaway loop can be terminated from the parent. It is NOT a security
- * boundary. Code here has the same filesystem and process access as `bash`.
+ * boundary. Code here has the same filesystem and process access as the run tool.
  */
 import { createApi } from "./api.ts";
 import { configureRoot } from "./workspace.ts";
@@ -68,8 +68,10 @@ scope.onmessage = async (event: MessageEvent<{ code: string; root: string }>) =>
   const api = createApi();
 
   try {
-    const fn = new AsyncFunction("tools", code);
-    const result = await fn(api);
+    // `run` is bound as a bare global as well as tools.run, so a one-liner does
+    // not need the prefix: `return run("git status")`.
+    const fn = new AsyncFunction("tools", "run", code);
+    const result = await fn(api, api.run);
     scope.postMessage({ ok: true, result: safeValue(result), logs });
   } catch (error) {
     const err = error as { code?: string; message?: string; stack?: string };

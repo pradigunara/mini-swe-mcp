@@ -40,9 +40,9 @@ async function call(name: string, toolArgs: Record<string, unknown>): Promise<st
   return text;
 }
 
-await call("bash", { command: "echo over-stdio" });
-await call("bash", { command: "sudo id" });
-await call("bash", { command: "ls | head" });
+await call("run", { command: "echo over-stdio" });
+await call("run", { command: "sudo id" });
+await call("run", { command: "ls | head" });
 await call("code", {
   code: `
   const files = tools.glob("**/*.txt");

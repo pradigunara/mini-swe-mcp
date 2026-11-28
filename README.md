@@ -1,19 +1,23 @@
 # mini-swe-mcp
 
-An MCP server that gives an **external** agent a sandboxed shell and a JavaScript code sandbox on this machine.
+An MCP server that gives an **external** agent a shell-free command tool and a JavaScript code sandbox on this machine.
 
 This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent works because it needs almost
 nothing but bash; this server exposes that same capability to a client such as Claude Desktop or
 Cursor, so the client's model does the reasoning and this process does the work.
 
-Two tools, no more:
+Two tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `bash` | Run **one** command with **no shell**. Chaining, pipes, redirects, globbing, and `$VAR` are rejected. |
-| `code` | Run JavaScript with the file and shell tools in scope. Compose here. |
+| `run` | Run **one** command with **no shell**. Chaining, pipes, redirects, globbing, and `$VAR` are rejected. |
+| `code` | Run JavaScript with the file and command tools in scope. Compose here. |
 
-That split is the whole design. `bash` cannot be tricked by shell quoting because no shell is
+The tool is called `run`, not `bash`, on purpose. It never invokes a shell, so a name promising shell
+features would be a trap: a model would reach for `ls | head` and lose a turn. The name now matches
+the behaviour.
+
+That split is the whole design. `run` cannot be tricked by shell quoting because no shell is
 involved, and `code` is where loops, conditionals, and error handling live. Tool failures throw
 errors carrying a `code`, so sandbox code branches on `e.code === "AMBIGUOUS_MATCH"` instead of
 matching prose.
@@ -56,39 +60,45 @@ configure, and no way to reach it from another machine.
 
 ## Usage
 
-`bash` runs one program with arguments:
+`run` takes one program and its arguments:
 
 ```
-bash: ls -la
-bash: git status
-bash: bun run typecheck
+run: ls -la
+run: git status
+run: bun run typecheck
 ```
 
 These are rejected, with an error that names the operator:
 
 ```
-bash: ls | head            -> BAD_ARGUMENT (found: |)
-bash: cd sub && make       -> BAD_ARGUMENT (found: &)
-bash: echo x > out.txt     -> BAD_ARGUMENT (found: >)
-bash: ls *.txt             -> BAD_ARGUMENT (found: *)
+run: ls | head            -> BAD_ARGUMENT (found: |)
+run: cd sub && make       -> BAD_ARGUMENT (found: &)
+run: echo x > out.txt     -> BAD_ARGUMENT (found: >)
+run: ls *.txt             -> BAD_ARGUMENT (found: *)
 ```
 
-Replace them with the right tool rather than working around the restriction:
+Replace them with the right call rather than working around the restriction:
 
 | Instead of | Use |
 | --- | --- |
-| `cd sub && make` | `bash` with `cwd: "sub"`, command `make` |
+| `cd sub && make` | `run` with `cwd: "sub"`, command `make` |
 | `ls \| head` | `code` with `tools.listDir(".").entries.slice(0, 10)` |
 | `echo x > f` | `code` with `tools.writeFile("f", "x")` |
 | `ls *.txt` | `code` with `tools.glob("**/*.txt")` |
 | `grep -r pat` | `code` with `tools.grep("pat")` |
 
+Inside `code`, `run` is bound as a bare global, so a trivial command needs no prefix:
+
+```js
+const { output } = await run("git status");
+return output;
+```
+
 A composition that would be three chained shell commands:
 
 ```js
-const files = tools.glob("**/*.ts");
 const results = [];
-for (const f of files) {
+for (const f of tools.glob("**/*.ts")) {
   try {
     const { content } = tools.readFile(f, { limit: 5 });
     results.push({ f, head: content.trim() });
@@ -105,7 +115,7 @@ Read this before pointing it at a directory you care about.
 
 **What holds, and is verifiable:**
 
-- **No shell is ever invoked.** `bash` tokenizes the command and spawns the argv directly. There is
+- **No shell is ever invoked.** `run` tokenizes the command and spawns the argv directly. There is
   no quoting, no `$()`, no backticks, no `\` escaping, so the entire class of shell-injection bypass
   does not apply. This is why the guard is an exact `argv[0]` check instead of a regex over a
   command string.
@@ -151,7 +161,7 @@ by design). `tests/smoke.ts` spawns the real server and drives it as an MCP clie
 | --- | --- |
 | `src/cli.ts` | Entry point with a `bun` shebang, so `bunx` needs no build. |
 | `src/server.ts` | MCP wiring: two `registerTool` calls. |
-| `src/bash.ts` | Tokenizer, argv validation, shell-free execution. |
+| `src/command.ts` | Tokenizer, argv validation, shell-free execution. |
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
