@@ -52,6 +52,55 @@ writeFileSync(path.join(FIXTURE, "outside", "evil.sh"), "#!/usr/bin/env bash\nec
 // A symlink inside the skill that points out of it.
 symlinkSync("/etc/passwd", path.join(FIXTURE, "withfiles", "references", "escape"));
 
+// A symlinked skill directory: listed, and loadable by its directory name.
+mkdirSync(path.join(FIXTURE, "linked-target"), { recursive: true });
+writeFileSync(
+  path.join(FIXTURE, "linked-target", "SKILL.md"),
+  "---\nname: pretty-name\ndescription: Directory name differs from frontmatter name.\n---\n\nbody\n",
+);
+symlinkSync(path.join(FIXTURE, "linked-target"), path.join(FIXTURE, "symlinked-skill"));
+
+// A directory whose name cannot be a skill name: must not be listed, since it
+// could never be loaded.
+mkdirSync(path.join(FIXTURE, "has space"), { recursive: true });
+writeFileSync(path.join(FIXTURE, "has space", "SKILL.md"), "---\nname: spaced\ndescription: x\n---\n");
+
+// A skill whose SKILL.md is a symlink out of the directory.
+mkdirSync(path.join(FIXTURE, "leaky"), { recursive: true });
+writeFileSync("/tmp/mini-swe-skills-secret.txt", "TOPSECRET\n");
+symlinkSync("/tmp/mini-swe-skills-secret.txt", path.join(FIXTURE, "leaky", "SKILL.md"));
+
+// A script that is a symlink out of scripts/.
+mkdirSync(path.join(FIXTURE, "withfiles", "scripts"), { recursive: true });
+symlinkSync("/bin/echo", path.join(FIXTURE, "withfiles", "scripts", "link-out"));
+
+// A script whose shebang would turn the path into a command string.
+writeFileSync(path.join(FIXTURE, "withfiles", "scripts", "shell-c.sh"), "#!/bin/sh -c\necho pwned\n");
+
+// Shebang variants that must still work: CRLF line endings, and env -S.
+writeFileSync(
+  path.join(FIXTURE, "withfiles", "scripts", "crlf.sh"),
+  "#!/usr/bin/env bash\r\necho \"crlf ok: $1\"\r\n",
+);
+writeFileSync(
+  path.join(FIXTURE, "withfiles", "scripts", "env-s.sh"),
+  "#!/usr/bin/env -S bash -e\necho \"env-s ok: $1\"\n",
+);
+
+// A SKILL.md with no frontmatter but a real body.
+mkdirSync(path.join(FIXTURE, "nofrontmatter"), { recursive: true });
+writeFileSync(path.join(FIXTURE, "nofrontmatter", "SKILL.md"), "# No frontmatter\n\nJust a body.\n");
+
+// A SKILL.md whose YAML is malformed, to check the delimiters are still stripped.
+mkdirSync(path.join(FIXTURE, "brokenyaml"), { recursive: true });
+writeFileSync(
+  path.join(FIXTURE, "brokenyaml", "SKILL.md"),
+  "---\nname: brokenyaml\ndescription: see automation: tuistory\n---\n\n# Real body\n",
+);
+
+// A multi-line description, which must not break the one-line catalogue.
+makeSkill("multiline", "name: multiline\ndescription: |\n  line one\n  line two: with colon", "# Multi");
+
 const { listSkills, loadSkill, readSkillFile, runSkillScript } = await import("../src/skills.ts");
 const { ToolError } = await import("../src/workspace.ts");
 
@@ -88,6 +137,32 @@ check("includeHidden false keeps visible", filtered.some((s) => s.name === "visi
 const all = listSkills({ includeHidden: true });
 check("sorted by name", JSON.stringify(all.map((s) => s.name)) === JSON.stringify([...all.map((s) => s.name)].sort()));
 
+console.log("\n== every listed skill is loadable ==");
+let unloadable: string[] = [];
+for (const skill of all) {
+  try {
+    loadSkill(skill.name);
+  } catch (error) {
+    unloadable.push(`${skill.name}: ${(error as Error & { code?: string }).code}`);
+  }
+}
+check("no listed skill fails to load", unloadable.length === 0, unloadable.join(", "));
+
+const symlinked = all.find((s) => s.name === "symlinked-skill");
+check("lists a symlinked skill directory", symlinked !== undefined, JSON.stringify(all.map((s) => s.name)));
+check("reports the frontmatter name as an alias", symlinked?.alias === "pretty-name", String(symlinked?.alias));
+check("does not list an unloadable directory name", !all.some((s) => s.name === "has space"));
+
+const multi = all.find((s) => s.name === "multiline");
+check("collapses a multi-line description to one line", multi !== undefined && !multi.description.includes("\n"), JSON.stringify(multi?.description));
+
+console.log("\n== degraded frontmatter ==");
+const noFm = loadSkill("nofrontmatter");
+check("reads a body with no frontmatter", noFm.body.includes("Just a body."), noFm.body);
+const broken = loadSkill("brokenyaml");
+check("strips frontmatter delimiters when YAML is malformed", !broken.body.includes("description:"), broken.body);
+check("keeps the real body when YAML is malformed", broken.body.includes("# Real body"), broken.body);
+
 console.log("\n== load ==");
 const loaded = loadSkill("visible");
 check("returns the body", loaded.body.includes("Do the thing."));
@@ -100,6 +175,7 @@ check("enumerates references and scripts", withFiles.files.some((f) => f.include
 await expectThrow("rejects path traversal in name", () => loadSkill("../etc"), "BAD_ARGUMENT");
 await expectThrow("rejects absolute path name", () => loadSkill("/etc"), "BAD_ARGUMENT");
 await expectThrow("rejects unknown skill", () => loadSkill("nope"), "NOT_FOUND");
+await expectThrow("rejects a SKILL.md symlinked out of the skill", () => loadSkill("leaky"), "ESCAPES_ROOT");
 
 console.log("\n== file ==");
 const ref = readSkillFile("withfiles", "references/guide.md");
@@ -122,7 +198,16 @@ check(
   injection.output,
 );
 
-await expectThrow("rejects script outside scripts/", () => runSkillScript("withfiles", "outside/evil.sh"), "ESCAPES_ROOT");
+const crlf = await runSkillScript("withfiles", "scripts/crlf.sh", { args: ["x"] });
+check("handles a CRLF shebang", crlf.code === 0 && crlf.output.includes("crlf ok: x"), JSON.stringify(crlf.output));
+
+const envS = await runSkillScript("withfiles", "scripts/env-s.sh", { args: ["y"] });
+check("handles an env -S shebang", envS.code === 0 && envS.output.includes("env-s ok: y"), JSON.stringify(envS.output));
+
+await expectThrow("rejects script outside scripts/", () => runSkillScript("withfiles", "../outside/evil.sh"), "ESCAPES_ROOT");
+await expectThrow("rejects a nested path leaving scripts/", () => runSkillScript("withfiles", "scripts/../../outside/evil.sh"), "ESCAPES_ROOT");
+await expectThrow("rejects a script symlinked out of scripts/", () => runSkillScript("withfiles", "scripts/link-out"), "ESCAPES_ROOT");
+await expectThrow("rejects a -c shebang", () => runSkillScript("withfiles", "scripts/shell-c.sh"), "BAD_ARGUMENT");
 await expectThrow("rejects missing script", () => runSkillScript("withfiles", "scripts/nope.sh"), "NOT_FOUND");
 await expectThrow(
   "rejects a script with no shebang and no exec bit",

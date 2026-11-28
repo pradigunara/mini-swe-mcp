@@ -256,14 +256,37 @@ Passing it inside the server-info object is silently ignored, and the catalogue 
 new McpServer({ name: "mini-swe-mcp", version: VERSION }, { instructions: buildInstructions() });
 ```
 
+**The directory name is the identifier.** `list` reports each skill by its directory name, because that
+is what `load` resolves. If a `SKILL.md` declares a different frontmatter `name`, it is reported as
+`alias` and is not addressable. This guarantees the invariant that everything listed can be loaded: a
+skill whose frontmatter name differs from its directory, or whose directory name is not a valid
+identifier, would otherwise be advertised and then rejected.
+
 **Hidden skills are listed.** Half of a typical set carries `disable-model-invocation: true`. That flag
 assumes a harness with slash-command completion; an MCP client has no such UI, so hiding the skill
 would make it unreachable rather than merely unlisted. Every skill appears, with `hidden: true` marking
 the ones meant to be requested by name. Pass `includeHidden: false` to get the old filtering.
 
+**One broken skill cannot hide the rest.** Each entry is scanned in isolation. An unreadable
+`SKILL.md`, an unreadable subdirectory, or an invalid directory name is skipped with a note on stderr
+rather than failing the whole catalogue.
+
+Files reachable only through a symlinked *subdirectory* are omitted from `files[]`. Following them
+would allow a cycle (`a -> .`) and could escape the skill directory, so symlinks inside a skill are
+neither followed nor listed.
+
 **Frontmatter handling.** `name`, `description`, and `disable-model-invocation` are parsed into fields;
 other keys (`license`, `allowed-tools`, `metadata`, ...) are returned in `load`'s `meta`. The body is
-returned verbatim, including its own frontmatter block.
+returned verbatim, including its own frontmatter block. Descriptions are collapsed to one line and
+clipped to 400 characters, so a YAML literal block cannot break the line-oriented catalogue.
+
+Two details that matter for real skill sets:
+
+- `list` reads only the first 64 KB of each `SKILL.md`, because frontmatter is tiny. A 5 MB skill costs
+  17 ms to list, not a 5 MB read on every startup.
+- When frontmatter YAML is malformed, the skill still loads. The `---` delimiters are stripped anyway,
+  so a broken description does not leak the raw block into the body the model reads. An unquoted `: `
+  inside a description is the common cause.
 
 ### What the skill tool can do
 
@@ -276,11 +299,24 @@ Containment is structural, not a denylist:
 
 - A skill name must be a single path component matching `[A-Za-z0-9._-]+`, so `../x` and `/etc` never
   reach the filesystem.
+- The skill directory is resolved with `realpath` once and every later check compares against that
+  resolved path. This is what makes a **symlinked skill directory** work: `list`, `load`, `file`, and
+  `run` all agree, because none of them compares a resolved path against an unresolved one.
 - `file` resolves the path and rejects anything outside the skill directory, including symlinks that
   point out of it.
-- `run` requires the script to be inside `scripts/`, and executes it through its shebang interpreter
-  with the script path as an argument. It never uses `-c`, so an argument like `"$(id)"` arrives
-  literally rather than being expanded. A script without a shebang and without an exec bit is refused.
+- `load` applies the same rule to `SKILL.md` itself. A skill shipped from a git repo could contain
+  `SKILL.md` as a symlink to `/etc/passwd`; that is rejected rather than read into context.
+- `run` requires the script to be inside `scripts/` *after* resolving symlinks, so
+  `scripts/link-out -> /bin/sh` is refused.
+- `run` executes the script through its shebang interpreter with the script path as an argument, so an
+  argument like `"$(id)"` arrives literally. A shebang containing `-c` or `--command` is **rejected**,
+  because it would turn the script path into a shell command string and undo the no-shell design. A
+  script without a shebang and without an exec bit is refused. CRLF shebangs and
+  `#!/usr/bin/env -S bash -e` both work, and are covered by tests.
+
+A shebang that names a shell, such as `#!/usr/bin/env bash`, is allowed: the script's own contents are
+the program, which is the skill author's choice. What is refused is passing that path as a `-c`
+argument, which would make the path itself executable syntax.
 
 **`run` executes third-party code.** A skill is as trusted as its source. Reading is safe; running is
 not. If you would not run the script by hand, do not expose the skill.
@@ -355,8 +391,9 @@ bun run tests/smoke.ts      # end to end over stdio
 
 `tests/serialize.ts` covers the encoding choice, including that irregular nesting falls back to JSON.
 `tests/skills.ts` covers skill discovery, folded YAML, hidden-skill filtering, and containment (name
-traversal, `..` escapes, symlinks out of a skill, scripts outside `scripts/`, and a non-expanded
-argument). `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file
+traversal, `..` escapes, symlinks out of a skill, a symlinked `SKILL.md`, scripts outside `scripts/`, a
+symlinked script, a `-c` shebang, and a non-expanded argument). It also asserts that **every listed
+skill loads**, which is the invariant the catalogue depends on. `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file
 tools, and the sandbox (including that a runaway loop is killed and that host access from the worker is
 possible by design). `tests/root.ts` covers root resolution, including the refusal to start with a root
 of `/` or your home directory. `tests/smoke.ts` spawns the real server and drives it as an MCP client.
