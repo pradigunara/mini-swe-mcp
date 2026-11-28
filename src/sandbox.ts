@@ -73,27 +73,22 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
 
 export function formatCodeResult(result: CodeResult): string {
   const parts: string[] = [];
-  parts.push(`ok=${result.ok} ms=${result.ms}${result.timedOut ? " timed_out=true" : ""}`);
 
   if (result.logs.length) {
     parts.push(`--- logs ---\n${result.logs.join("\n")}`);
   }
+  // `ok` and `ms` ride on the frame's opening tag, so the result needs no header
+  // line of its own.
+  const meta = { ok: result.ok, ms: result.ms, timedOut: result.timedOut };
+
   if (result.ok) {
-    const rendered = renderResult(result.result);
-    // A structured result frames itself with `<code_return format="...">`, so it
-    // needs no header here. Plain text has no frame, so it keeps a short label.
-    if (rendered.format === "text") {
-      parts.push(`--- result ---\n${clip(rendered.text)}`);
-    } else if (rendered.framed) {
-      parts.push(clip(rendered.text));
-    } else {
-      // Unframed because the value would have closed the frame early.
-      parts.push(`--- result ${rendered.format} ---\n${clip(rendered.text)}`);
-    }
+    parts.push(clip(renderResult(result.result, meta).text));
   } else if (result.error) {
     const code = result.error.code ? `${result.error.code}: ` : "";
-    parts.push(`--- error ---\n${code}${result.error.message}`);
-    if (result.error.stack && !result.error.code) parts.push(result.error.stack.split("\n").slice(1, 4).join("\n"));
+    const stack = result.error.stack && !result.error.code
+      ? `\n${result.error.stack.split("\n").slice(1, 4).join("\n")}`
+      : "";
+    parts.push(clip(renderResult(`${code}${result.error.message}${stack}`, meta).text));
   }
   return parts.join("\n");
 }

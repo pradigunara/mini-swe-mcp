@@ -69,7 +69,7 @@ await call("code", {
 });
 await call("code", { code: `try { tools.readFile("../../etc/passwd"); } catch (e) { return e.code; }` });
 
-// Tabular results should come back as TOON, and the label should say so.
+// Tabular results should come back as TOON, declared on the frame's tag.
 const tabular = await call("code", {
   code: `return [
   { file: "src/a.ts", line: 1, text: "alpha" },
@@ -77,14 +77,16 @@ const tabular = await call("code", {
   { file: "src/c.ts", line: 3, text: "gamma" },
 ];`,
 });
-console.log(`\n[tabular uses toon] ${tabular.includes("result toon") ? "yes" : "NO"}`);
+console.log(`\n[frames every result] ${tabular.includes("<code_return ") ? "yes" : "NO"}`);
+console.log(`[declares toon on the tag] ${tabular.includes('format="toon"') ? "yes" : "NO"}`);
+console.log(`[carries ok on the tag] ${/^<code_return ok="true" ms="\d+"/.test(tabular.trim()) ? "yes" : "NO"}`);
 
-// A large result frames itself and lifts multi-line text into a <ref> block.
+// A large result lifts multi-line text into a <ref> block.
 const framed = await call("code", {
   code: `return { path: "big.txt", startLine: 1, totalLines: 200,
     content: Array.from({ length: 200 }, (_, i) => (i + 1) + "\\tline number " + (i + 1)).join("\\n") };`,
 });
-console.log(`[frames a large result] ${framed.includes('<code_return format="') ? "yes" : "NO"}`);
+console.log(`[frames a large result] ${framed.includes("<code_return ") ? "yes" : "NO"}`);
 console.log(`[lifts into a ref block] ${framed.includes('<ref id="@@1">') ? "yes" : "NO"}`);
 console.log(`[does not escape newlines] ${framed.includes("\\n") ? "NO" : "yes"}`);
 

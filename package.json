@@ -1,6 +1,6 @@
 {
   "name": "mini-swe-mcp",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "MCP server exposing a sandboxed shell, file tools, and skills to external agents",
   "type": "module",
   "bin": {

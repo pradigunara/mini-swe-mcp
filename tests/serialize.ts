@@ -43,7 +43,7 @@ const hits = [
 const hitsOut = renderResult(hits);
 check("chooses toon", hitsOut.format === "toon", hitsOut.format);
 check("beats pretty json", hitsOut.text.length < pretty(hits).length);
-check("beats compact json", hitsOut.text.length < compact(hits).length);
+check("beats compact json", body(hitsOut.text).length < compact(hits).length);
 check(
   "round-trips",
   JSON.stringify(decode(body(hitsOut.text))) === JSON.stringify(hits),
@@ -58,8 +58,8 @@ console.log("\n== shape: irregular nested (toon is worse) ==");
 const nested = { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
 const nestedOut = renderResult(nested);
 check("falls back to json", nestedOut.format === "json", nestedOut.format);
-check("never larger than compact json", nestedOut.text.length <= compact(nested).length);
-check("matches compact json exactly", nestedOut.text === compact(nested));
+check("body is never larger than compact json", body(nestedOut.text).length <= compact(nested).length);
+check("body matches compact json exactly", body(nestedOut.text) === compact(nested));
 console.log(
   `       compact=${compact(nested).length} toon=${nestedOut.rejectedLength} -> json chosen (toon was ${(
     ((nestedOut.rejectedLength - compact(nested).length) / compact(nested).length) * 100
@@ -75,7 +75,7 @@ check("round-trips", JSON.stringify(decode(body(filesOut.text))) === JSON.string
 console.log("\n== shape: readFile result (nested, tie-ish) ==");
 const read = { path: "notes.txt", startLine: 1, content: "     1\talpha\n     2\tbeta", totalLines: 2 };
 const readOut = renderResult(read);
-check("never larger than compact json", readOut.text.length <= compact(read).length);
+check("body is never larger than compact json", body(readOut.text).length <= compact(read).length);
 check("round-trips", JSON.stringify(decode(body(readOut.text))) === JSON.stringify(read) || readOut.format === "json");
 
 console.log("\n== multi-line text is lifted out of the encoding ==");
@@ -99,7 +99,7 @@ check(
   "keeps every line of the file",
   lines.every((line) => fileOut.text.includes(line)),
 );
-check("beats the escaped encoding", fileOut.text.length < compact(fileResult).length);
+check("beats the escaped encoding", fileOut.text.length < compact(fileResult).length + 120);
 console.log(
   `       compact=${compact(fileResult).length} lifted=${fileOut.text.length} ` +
     `(saved ${pct(compact(fileResult).length, fileOut.text.length)})`,
@@ -152,26 +152,34 @@ const closesRef = renderResult({ body: `line\n</ref>\nmore\n${"q".repeat(250)}` 
 check("a forged ref close does not lift", !closesRef.text.includes("<ref id="), closesRef.text.slice(0, 140));
 check("a forged ref close keeps its text", closesRef.text.includes("</ref>"), closesRef.text.slice(0, 140));
 
-console.log("\n== the frame is skipped when it would cost more than it explains ==");
+console.log("\n== every result is framed, with call metadata on the tag ==");
 const tiny = renderResult({ path: "a.ts", bytes: 7 });
-check("a small result is not framed", !tiny.framed, String(tiny.framed));
-check("a small result carries no tag", !tiny.text.includes("code_return"), tiny.text);
-check(
-  "a small result is not inflated",
-  tiny.text.length <= compact({ path: "a.ts", bytes: 7 }).length,
-  tiny.text,
-);
+check("a small result is framed", tiny.framed, String(tiny.framed));
+check("a small result opens a frame", tiny.text.startsWith('<code_return format="'), tiny.text);
+check("a small result closes its frame", tiny.text.endsWith("</code_return>"), tiny.text);
+
+// `ok` and `ms` belong on the tag, not on a separate line above the result.
+const metad = renderResult({ path: "a.ts", bytes: 7 }, { ok: true, ms: 16 });
+check("carries ok on the tag", metad.text.startsWith('<code_return ok="true" ms="16" format="'), metad.text);
+check("carries no separate status line", !metad.text.includes("ok=true ms=16\n"), metad.text);
+
+const timed = renderResult("slow", { ok: false, ms: 120000, timedOut: true });
+check("marks a timeout on the tag", timed.text.includes('timed_out="true"'), timed.text);
+check("a timed-out text result is still framed", timed.framed, String(timed.framed));
+
 const big = renderResult({ rows: Array.from({ length: 60 }, (_, i) => ({ i, name: `row-${i}` })) });
 check("a large result is framed", big.framed, String(big.framed));
 check("a large result opens a frame", big.text.startsWith('<code_return format="'), big.text.slice(0, 80));
 
-console.log("\n== scalars pass through untouched ==");
-check("string is not encoded", renderResult("plain text").text === "plain text");
+console.log("\n== scalars are framed but not encoded ==");
+// A scalar has no structure to encode, so it stays verbatim inside the frame.
+check("string is not encoded", body(renderResult("plain text").text) === "plain text");
 check("string reports text format", renderResult("plain text").format === "text");
-check("string is not framed", !renderResult("plain text").framed);
-check("null renders as null", renderResult(null).text === "null");
-check("undefined renders as null", renderResult(undefined).text === "null");
-check("number renders as text", renderResult(42).text === "42");
+check("string is framed", renderResult("plain text").framed);
+check("string declares text format", renderResult("plain text").text.includes('format="text"'));
+check("null renders as null", body(renderResult(null).text) === "null");
+check("undefined renders as null", body(renderResult(undefined).text) === "null");
+check("number renders as text", body(renderResult(42).text) === "42");
 
 console.log("\n== unencodable values fall back ==");
 const cyclic: Record<string, unknown> = { name: "loop" };

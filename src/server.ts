@@ -135,10 +135,11 @@ export function createServer(): McpServer {
         "Run JavaScript with the workspace tool API in scope: file reads and writes, edits, " +
         "globbing, grep, and single commands. Loops, conditionals, and composition all work. " +
         "Tool failures throw errors with a `code`, so you can catch and branch. Return a value " +
-        "to get it back. A structured result is framed as " +
-        '`<code_return format="toon">...</code_return>`, naming its own format. Text of 200+ ' +
-        "characters with newlines is moved out: the field holds a `@@1`-style reference and a " +
-        '`<ref id="@@1">` block follows the frame. `console.log` output is captured.\n\n' +
+        "to get it back. Every result comes back in one frame: " +
+        '<code_return ok="true" ms="16" format="toon">...</code_return>, where format is toon, ' +
+        "json, or text. Text of 200+ characters with newlines is moved out: the field holds a " +
+        '`@@1`-style reference and a `<ref id="@@1">` block follows the frame. `console.log` ' +
+        "output is captured.\n\n" +
         API_DOC,
       inputSchema: z.object({
         code: z

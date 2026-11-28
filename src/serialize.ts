@@ -45,14 +45,6 @@ const FORGES_REF = /<\/?ref[\s>]/;
  */
 const FORGES_FRAME = "</code_return>";
 
-/**
- * Below this size the frame costs more than it explains: 44 characters against a
- * 40-character result would more than double it. Small results are one line and
- * need no boundary, so they keep a cheap `--- result toon ---` label instead.
- * Blocks always force a frame, since delimiters are the point of having one.
- */
-const FRAME_MIN_CHARS = 400;
-
 type Block = { id: string; text: string };
 
 type Lifted = { shaped: unknown; blocks: Block[]; refForge: boolean; frameForge: boolean };
@@ -98,14 +90,33 @@ function liftBlocks(value: unknown): Lifted {
 }
 
 /**
+ * Call metadata for the frame's opening tag, so it does not need its own line.
+ *
+ * `ok` and `ms` used to sit on a bare `ok=true ms=16` line above the result.
+ * Folding them into attributes costs nothing extra and keeps the whole result
+ * inside one element.
+ */
+export type FrameMeta = { ok?: boolean; ms?: number; timedOut?: boolean };
+
+/** Attributes for the opening tag. Values are quoted so the frame is valid XML. */
+function tagAttributes(meta: FrameMeta, format: string): string {
+  const parts: string[] = [];
+  if (meta.ok !== undefined) parts.push(`ok="${meta.ok}"`);
+  if (meta.ms !== undefined) parts.push(`ms="${meta.ms}"`);
+  if (meta.timedOut) parts.push(`timed_out="true"`);
+  parts.push(`format="${format}"`);
+  return parts.join(" ");
+}
+
+/**
  * Frame the encoded body and append the lifted blocks.
  *
  * The tags are explicit so a reader knows where the encoded part ends and where
  * each block ends. That is the whole reason for the frame: it is what a bare
  * `--- @@1 ---` line cannot express.
  */
-function frame(format: string, body: string, blocks: Block[]): string {
-  const framed = `<code_return format="${format}">\n${body}\n</code_return>`;
+function frame(meta: FrameMeta, format: string, body: string, blocks: Block[]): string {
+  const framed = `<code_return ${tagAttributes(meta, format)}>\n${body}\n</code_return>`;
   if (!blocks.length) return framed;
   const refs = blocks.map((block) => `<ref id="${block.id}">\n${block.text}\n</ref>`).join("\n");
   return `${framed}\n${refs}`;
@@ -143,17 +154,17 @@ function safeJson(value: unknown): string {
  * Pretty-printed JSON is never used. It is the most expensive option and the
  * indentation buys a model nothing.
  */
-export function renderResult(value: unknown): Rendered {
-  if (typeof value === "string") {
-    return { text: value, format: "text", rejectedLength: 0, framed: false };
-  }
-  if (value === undefined || value === null) {
-    return { text: "null", format: "text", rejectedLength: 0, framed: false };
-  }
-  if (typeof value !== "object") {
-    const text = String(value);
-    return { text, format: "text", rejectedLength: 0, framed: false };
-  }
+export function renderResult(value: unknown, meta: FrameMeta = {}): Rendered {
+  const textResult = (text: string): Rendered =>
+    // A value that would close the frame early is returned bare, since neither
+    // JSON nor TOON escapes `<`. Everything else is framed, always.
+    text.includes(FORGES_FRAME)
+      ? { text, format: "text", rejectedLength: 0, framed: false }
+      : { text: frame(meta, "text", text, []), format: "text", rejectedLength: 0, framed: true };
+
+  if (typeof value === "string") return textResult(value);
+  if (value === undefined || value === null) return textResult("null");
+  if (typeof value !== "object") return textResult(String(value));
 
   const { shaped, blocks, refForge, frameForge } = liftBlocks(value);
   // Fall back to the escaped encoding rather than emit a reference that could be
@@ -169,23 +180,19 @@ export function renderResult(value: unknown): Rendered {
     // A value TOON cannot represent still renders as JSON.
   }
 
-  // A value that would close the frame early is returned bare; the caller then
-  // labels it the old way rather than emitting a truncated frame.
-  const framed = !frameForge && (kept.length > 0 || json.length >= FRAME_MIN_CHARS);
-
   if (toon !== undefined && toon.length < json.length) {
     return {
-      text: framed ? frame("toon", toon, kept) : toon,
+      text: frameForge ? toon : frame(meta, "toon", toon, kept),
       format: "toon",
       rejectedLength: json.length,
-      framed,
+      framed: !frameForge,
     };
   }
 
   return {
-    text: framed ? frame("json", json, kept) : json,
+    text: frameForge ? json : frame(meta, "json", json, kept),
     format: "json",
     rejectedLength: toon?.length ?? 0,
-    framed,
+    framed: !frameForge,
   };
 }

@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.2
+bunx github:pradigunara/mini-swe-mcp#v0.3.3
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.2` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.3` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.2"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.3"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.2"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.3"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -219,15 +219,13 @@ return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
 
 Scalars are returned untouched: a string result is not wrapped or encoded.
 
-### Results are framed, and multi-line text is lifted out
+### Every result is framed in XML
 
-A newline inside a JSON or TOON string is escaped as `\n`. That costs two characters instead of one
-and makes the reader parse `\n` instead of seeing a line break. So any string of 200 characters or
-more that contains a newline is replaced with a reference, and appended as a literal block. The whole
-result is wrapped in a frame that names its own format:
+A `code` result is always one `<code_return>` element, whatever it returns. The opening tag carries
+the call metadata and the encoding, so the result needs no header line of its own:
 
 ```
-<code_return format="toon">
+<code_return ok="true" ms="16" format="toon">
 [2]{path,startLine,content,totalLines}:
   lucia/commands/general/help-data.ts,1,@@1,383
   lucia/types/storage/profile.ts,1,@@2,206
@@ -238,26 +236,33 @@ result is wrapped in a frame that names its own format:
 </ref>
 ```
 
-The frame exists for one reason: a bare `--- @@1 ---` line cannot say where a block *ends*, and file
+`format` is `toon`, `json`, or `text`. `timed_out="true"` appears when the run was killed. Failures
+use the same frame, with the error message as the body.
+
+The frame is not decoration. A bare `--- @@1 ---` line cannot say where a block *ends*, and file
 content can contain that line verbatim. Reading this project's own README forged a delimiter, so a
 reader saw two blocks where only one existed. An explicit closing tag fixes it.
 
+A newline inside a JSON or TOON string is escaped as `\n`. That costs two characters instead of one
+and makes the reader parse `\n` instead of seeing a line break. So any string of 200 characters or
+more that contains a newline is replaced with a reference and appended as a `<ref>` block.
+
 Measured on a 120-line read of a real file: 5,839 characters became 4,921, a 15.7% saving. Most of it
-came from the line numbering rather than the escaping. The frame itself costs about 3% on a large
-result, so it is applied only when it earns that: a result of 400 characters or more, or one with
-lifted blocks. A smaller result is one line and needs no boundary, so it keeps the cheap
-`--- result toon ---` label instead of being more than doubled by tags.
+came from the line numbering rather than the escaping.
 
 The marker is doubled on purpose. A single `@1` is ordinary text, so a short string value that
 happened to equal it would be indistinguishable from a reference.
 
-Three cases fall back rather than risk an ambiguous result:
+Two cases fall back rather than risk an ambiguous result:
 
 | If the result contains | Then |
 | --- | --- |
 | A literal `@@N` string | Lifting is skipped; the escaped encoding is used. |
 | `<ref>` in the text | Lifting is skipped, so a block cannot be forged. |
-| `</code_return>` in the text | The frame is skipped; the old label is used. |
+
+One case cannot be framed at all: a value containing `</code_return>`, because neither JSON nor TOON
+escapes `<`. That result is returned bare rather than silently truncated, which is the one exception
+to the always-framed rule.
 
 Two related decisions:
 
@@ -481,5 +486,8 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.3.2` cut the token cost of large results: multi-line text is lifted out of the encoding instead
   of escaped, line numbers lost their width padding, and ANSI colour is stripped from command output.
   Also fixed the reported version, which still said `0.3.0` in `v0.3.1`.
+- `v0.3.3` frames results in XML (`<code_return format="...">`, `<ref id="...">`) and fixes a
+  delimiter forgery found in `v0.3.2`: reading a file that contained `--- @@1 ---` produced two block
+  labels where only one block existed. Pin `v0.3.3` or later.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
