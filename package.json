@@ -1,7 +1,7 @@
 {
   "name": "mini-swe-mcp",
-  "version": "0.2.2",
-  "description": "MCP server exposing a shell-free command tool and a JavaScript code sandbox to external agents",
+  "version": "0.2.3",
+  "description": "MCP server exposing a sandboxed shell and file tools to external agents through one code tool",
   "type": "module",
   "bin": {
     "mini-swe-mcp": "./src/cli.ts"

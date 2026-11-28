@@ -29,6 +29,9 @@ await client.connect(
 
 const { tools } = await client.listTools();
 console.log("TOOLS:", tools.map((t) => t.name).join(", "));
+if (tools.length !== 1 || tools[0]?.name !== "code") {
+  throw new Error(`expected exactly one tool named code, got ${tools.map((t) => t.name).join(", ")}`);
+}
 
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {
   const result = await client.callTool({ name, arguments: toolArgs });
@@ -40,9 +43,10 @@ async function call(name: string, toolArgs: Record<string, unknown>): Promise<st
   return text;
 }
 
-await call("run", { command: "echo over-stdio" });
-await call("run", { command: "sudo id" });
-await call("run", { command: "ls | head" });
+// A trivial command still needs only one line, through the bare global.
+await call("code", { code: `return (await run("echo over-stdio")).output.trim();` });
+await call("code", { code: `try { await run("sudo id"); } catch (e) { return e.code; }` });
+await call("code", { code: `try { await run("ls | head"); } catch (e) { return e.code; }` });
 await call("code", {
   code: `
   const files = tools.glob("**/*.txt");

@@ -5,7 +5,6 @@ import * as z from "zod/v4";
 import pkg from "../package.json" with { type: "json" };
 
 import { API_DOC } from "./api.ts";
-import { DEFAULT_TIMEOUT, MAX_TIMEOUT, formatRun, runCommand } from "./command.ts";
 import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
 import { ToolError, assertUsableRoot, rootSource, workspaceRoot } from "./workspace.ts";
 
@@ -22,41 +21,14 @@ export function createServer(): McpServer {
   const server = new McpServer({ name: "mini-swe-mcp", version: VERSION });
 
   server.registerTool(
-    "run",
-    {
-      description:
-        "Execute ONE command on the host and return its combined output. No shell is invoked: " +
-        "chaining, pipes, redirection, globbing, and variable expansion are rejected. " +
-        "Pass cwd instead of using cd, and use the code tool to compose calls. " +
-        "stdin is unavailable.",
-      inputSchema: z.object({
-        command: z.string().describe("The command and its arguments, e.g. `git status`"),
-        cwd: z.string().default(".").describe("Working directory, relative to the workspace root"),
-        timeout: z
-          .number()
-          .int()
-          .default(DEFAULT_TIMEOUT)
-          .describe(`Seconds before the whole process group is killed (max ${MAX_TIMEOUT})`),
-      }),
-    },
-    async ({ command, cwd, timeout }) => {
-      try {
-        return { content: [{ type: "text", text: formatRun(await runCommand(command, { cwd, timeout })) }] };
-      } catch (error) {
-        return { content: [{ type: "text", text: errorText(error) }] };
-      }
-    },
-  );
-
-  server.registerTool(
     "code",
     {
       description:
-        "Run JavaScript with the workspace tool API in scope. Prefer this over run for " +
-        "multi-step work: loops, conditionals, and calls that compose. Tool failures throw " +
-        "errors with a `code`, so you can catch and branch. Return a value to get it back; " +
-        "structured results are encoded as TOON or JSON, whichever is smaller, and the block " +
-        "is labelled with the format. `console.log` output is captured.\n\n" +
+        "Run JavaScript with the workspace tool API in scope: file reads and writes, edits, " +
+        "globbing, grep, and single commands. Loops, conditionals, and composition all work. " +
+        "Tool failures throw errors with a `code`, so you can catch and branch. Return a value " +
+        "to get it back; structured results are encoded as TOON or JSON, whichever is smaller, " +
+        "and the block is labelled with the format. `console.log` output is captured.\n\n" +
         API_DOC,
       inputSchema: z.object({
         code: z

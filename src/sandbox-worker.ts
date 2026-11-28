@@ -3,7 +3,7 @@
  *
  * This is a separate worker rather than the server's main thread for one reason:
  * a runaway loop can be terminated from the parent. It is NOT a security
- * boundary. Code here has the same filesystem and process access as the run tool.
+ * boundary. Code here has the same filesystem and process access as `run`.
  */
 import { createApi } from "./api.ts";
 import { configureRoot } from "./workspace.ts";

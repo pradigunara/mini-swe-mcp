@@ -1,26 +1,32 @@
 # mini-swe-mcp
 
-An MCP server that gives an **external** agent a shell-free command tool and a JavaScript code sandbox on this machine.
+An MCP server that gives an **external** agent a sandboxed shell and file tools on this machine, through
+a single tool that runs JavaScript.
 
 This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent works because it needs almost
 nothing but bash; this server exposes that same capability to a client such as Claude Desktop or
 Cursor, so the client's model does the reasoning and this process does the work.
 
-Two tools:
+One tool:
 
 | Tool | Purpose |
 | --- | --- |
-| `run` | Run **one** command with **no shell**. Chaining, pipes, redirects, globbing, and `$VAR` are rejected. |
-| `code` | Run JavaScript with the file and command tools in scope. Compose here. |
+| `code` | Run JavaScript with `run`, `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and `grep` in scope. |
 
-The tool is called `run`, not `bash`, on purpose. It never invokes a shell, so a name promising shell
-features would be a trap: a model would reach for `ls | head` and lose a turn. The name now matches
-the behaviour.
+There is deliberately no second tool. A separate `run` tool was removed in `v0.2.3`: its schema cost
+about 195 tokens in `tools/list`, which a client sends on every request, to save about 5 output tokens
+per command and 18ms of worker startup. Break-even was roughly 39 commands per turn, so the arithmetic
+did not support it. `run("git status")` is one line inside `code`, and `run` is bound as a bare global
+so it needs no prefix.
 
-That split is the whole design. `run` cannot be tricked by shell quoting because no shell is
-involved, and `code` is where loops, conditionals, and error handling live. Tool failures throw
-errors carrying a `code`, so sandbox code branches on `e.code === "AMBIGUOUS_MATCH"` instead of
-matching prose.
+The command runner is called `run`, not `bash`, on purpose. It never invokes a shell, so a name
+promising shell features would be a trap: a model would reach for `ls | head` and lose a turn. The
+name matches the behaviour.
+
+Because no shell is involved, quoting tricks have no meaning: there is no `$()`, no backticks, no `\`
+escaping to bypass a check. Composition happens in JavaScript, where loops, conditionals, and
+structured error handling live. Tool failures throw errors carrying a `code`, so sandbox code branches
+on `e.code === "AMBIGUOUS_MATCH"` instead of matching prose.
 
 ## Install
 
@@ -122,38 +128,39 @@ into a network endpoint, which is a different threat model.
 
 ## Usage
 
-`run` takes one program and its arguments:
+`run` takes one program and its arguments, and `run` is bound as a bare global inside `code`:
 
-```
-run: ls -la
-run: git status
-run: bun run typecheck
+```js
+return (await run("ls -la")).output;
 ```
 
-These are rejected, with an error that names the operator:
+A trivial command costs one line. These are rejected, with an error that names the operator:
 
 ```
-run: ls | head            -> BAD_ARGUMENT (found: |)
-run: cd sub && make       -> BAD_ARGUMENT (found: &)
-run: echo x > out.txt     -> BAD_ARGUMENT (found: >)
-run: ls *.txt             -> BAD_ARGUMENT (found: *)
+await run("ls | head")        -> BAD_ARGUMENT (found: |)
+await run("cd sub && make")   -> BAD_ARGUMENT (found: &)
+await run("echo x > out.txt") -> BAD_ARGUMENT (found: >)
+await run("ls *.txt")         -> BAD_ARGUMENT (found: *)
 ```
 
 Replace them with the right call rather than working around the restriction:
 
 | Instead of | Use |
 | --- | --- |
-| `cd sub && make` | `run` with `cwd: "sub"`, command `make` |
-| `ls \| head` | `code` with `tools.listDir(".").entries.slice(0, 10)` |
-| `echo x > f` | `code` with `tools.writeFile("f", "x")` |
-| `ls *.txt` | `code` with `tools.glob("**/*.txt")` |
-| `grep -r pat` | `code` with `tools.grep("pat")` |
+| `cd sub && make` | `run("make", { cwd: "sub" })` |
+| `ls \| head` | `tools.listDir(".").entries.slice(0, 10)` |
+| `echo x > f` | `tools.writeFile("f", "x")` |
+| `ls *.txt` | `tools.glob("**/*.txt")` |
+| `grep -r pat` | `tools.grep("pat")` |
 
-Inside `code`, `run` is bound as a bare global, so a trivial command needs no prefix:
+Failures throw, so they can be handled rather than parsed:
 
 ```js
-const { output } = await run("git status");
-return output;
+try {
+  return await run("git status");
+} catch (e) {
+  return { failed: e.code };   // BLOCKED, BAD_ARGUMENT, ESCAPES_ROOT, ...
+}
 ```
 
 A composition that would be three chained shell commands:
@@ -287,7 +294,7 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 | Path | Role |
 | --- | --- |
 | `src/cli.ts` | Entry point with a `bun` shebang, so `bunx` needs no build. |
-| `src/server.ts` | MCP wiring: two `registerTool` calls. |
+| `src/server.ts` | MCP wiring: one `registerTool` call. |
 | `src/command.ts` | Tokenizer, argv validation, shell-free execution. |
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
@@ -301,5 +308,8 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 - `v0.1.0` is the original Python implementation (`uv tool install git+...`), kept as a tag for
   reference. It exposed 7 tools and executed bash through a shell with a regex denylist.
 - `v0.2.2` added per-result encoding selection (TOON or compact JSON).
+- `v0.2.3` removed the top-level `run` tool. Its schema cost ~195 tokens in `tools/list` on every
+  request to save ~5 output tokens per command, so `code` is now the only tool. `run()` remains
+  available as a bare global inside the sandbox.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
