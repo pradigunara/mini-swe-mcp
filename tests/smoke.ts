@@ -79,6 +79,15 @@ const tabular = await call("code", {
 });
 console.log(`\n[tabular uses toon] ${tabular.includes("result toon") ? "yes" : "NO"}`);
 
+// A large result frames itself and lifts multi-line text into a <ref> block.
+const framed = await call("code", {
+  code: `return { path: "big.txt", startLine: 1, totalLines: 200,
+    content: Array.from({ length: 200 }, (_, i) => (i + 1) + "\\tline number " + (i + 1)).join("\\n") };`,
+});
+console.log(`[frames a large result] ${framed.includes('<code_return format="') ? "yes" : "NO"}`);
+console.log(`[lifts into a ref block] ${framed.includes('<ref id="@@1">') ? "yes" : "NO"}`);
+console.log(`[does not escape newlines] ${framed.includes("\\n") ? "NO" : "yes"}`);
+
 // Skills come from the real directory, which exists on this machine.
 const listed = await call("skill", { action: "list" });
 console.log(`\n[skill list toon] ${listed.includes("description") ? "yes" : "NO"}`);

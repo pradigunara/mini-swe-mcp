@@ -7,6 +7,8 @@ export type Rendered = {
   format: ResultFormat;
   /** Length of the encoding that was rejected, for tests and diagnostics. */
   rejectedLength: number;
+  /** Whether `text` already carries its own `<code_return>` frame. */
+  framed: boolean;
 };
 
 /**
@@ -28,30 +30,56 @@ const BLOCK_MIN_CHARS = 200;
  */
 const BLOCK_REF = /^@@\d+$/;
 
+/**
+ * A line or tag inside lifted text that would pass for a block boundary.
+ *
+ * `<ref>` is the delimiter a reader looks for, so text containing it could forge
+ * a block start or end. The frame is skipped in that case.
+ */
+const FORGES_REF = /<\/?ref[\s>]/;
+
+/**
+ * A closing tag for the outer frame. Neither JSON nor TOON escapes `<`, so a
+ * string value containing this would end the frame early. Such a result is
+ * returned unframed rather than silently truncated.
+ */
+const FORGES_FRAME = "</code_return>";
+
+/**
+ * Below this size the frame costs more than it explains: 44 characters against a
+ * 40-character result would more than double it. Small results are one line and
+ * need no boundary, so they keep a cheap `--- result toon ---` label instead.
+ * Blocks always force a frame, since delimiters are the point of having one.
+ */
+const FRAME_MIN_CHARS = 400;
+
 type Block = { id: string; text: string };
 
-type Lifted = { shaped: unknown; blocks: Block[]; collision: boolean };
+type Lifted = { shaped: unknown; blocks: Block[]; refForge: boolean; frameForge: boolean };
 
 /**
  * Replace liftable strings with a short reference, keeping the encoding
  * single-line so TOON can still choose its tabular form.
  *
- * A short string that already looks like a reference would be ambiguous with a
- * real one, so that case is reported as a collision and the caller falls back to
- * the escaped encoding. Correctness beats the size win on the rare result that
- * trips this.
+ * Two things make a result unsafe to frame or lift, and both are reported so the
+ * caller can fall back instead of emitting an ambiguous or truncated result:
+ * a string that already looks like a reference, and text that would close a tag
+ * early. Correctness beats the size win on the rare result that trips either.
  */
 function liftBlocks(value: unknown): Lifted {
   const blocks: Block[] = [];
   const seen = new WeakSet<object>();
-  let collision = false;
+  let refForge = false;
+  let frameForge = false;
 
   const walk = (node: unknown): unknown => {
     if (typeof node === "string") {
+      if (node.includes(FORGES_FRAME)) frameForge = true;
       if (node.length < BLOCK_MIN_CHARS || !node.includes("\n")) {
-        if (BLOCK_REF.test(node)) collision = true;
+        if (BLOCK_REF.test(node)) refForge = true;
         return node;
       }
+      if (FORGES_REF.test(node)) refForge = true;
       const id = `@@${blocks.length + 1}`;
       blocks.push({ id, text: node });
       return id;
@@ -66,13 +94,21 @@ function liftBlocks(value: unknown): Lifted {
   };
 
   const shaped = walk(value);
-  return { shaped, blocks, collision };
+  return { shaped, blocks, refForge, frameForge };
 }
 
-/** Append the lifted text, labelled with the reference that points at it. */
-function withBlocks(body: string, blocks: Block[]): string {
-  if (!blocks.length) return body;
-  return `${body}\n\n${blocks.map((block) => `--- ${block.id} ---\n${block.text}`).join("\n\n")}`;
+/**
+ * Frame the encoded body and append the lifted blocks.
+ *
+ * The tags are explicit so a reader knows where the encoded part ends and where
+ * each block ends. That is the whole reason for the frame: it is what a bare
+ * `--- @@1 ---` line cannot express.
+ */
+function frame(format: string, body: string, blocks: Block[]): string {
+  const framed = `<code_return format="${format}">\n${body}\n</code_return>`;
+  if (!blocks.length) return framed;
+  const refs = blocks.map((block) => `<ref id="${block.id}">\n${block.text}\n</ref>`).join("\n");
+  return `${framed}\n${refs}`;
 }
 
 /**
@@ -109,37 +145,47 @@ function safeJson(value: unknown): string {
  */
 export function renderResult(value: unknown): Rendered {
   if (typeof value === "string") {
-    return { text: value, format: "text", rejectedLength: 0 };
+    return { text: value, format: "text", rejectedLength: 0, framed: false };
   }
   if (value === undefined || value === null) {
-    return { text: "null", format: "text", rejectedLength: 0 };
+    return { text: "null", format: "text", rejectedLength: 0, framed: false };
   }
   if (typeof value !== "object") {
     const text = String(value);
-    return { text, format: "text", rejectedLength: 0 };
+    return { text, format: "text", rejectedLength: 0, framed: false };
   }
 
-  const { shaped, blocks, collision } = liftBlocks(value);
-  // On a collision, encode the original value escaped rather than risk an
-  // ambiguous reference.
-  const target = collision ? value : shaped;
+  const { shaped, blocks, refForge, frameForge } = liftBlocks(value);
+  // Fall back to the escaped encoding rather than emit a reference that could be
+  // confused with literal text.
+  const target = refForge ? value : shaped;
+  const kept = refForge ? [] : blocks;
   const json = safeJson(target);
 
-  let toon: string;
+  let toon: string | undefined;
   try {
     toon = encode(target);
   } catch {
     // A value TOON cannot represent still renders as JSON.
-    return { text: withBlocks(json, blocks), format: "json", rejectedLength: 0 };
   }
 
-  if (collision) {
-    return toon.length < json.length
-      ? { text: toon, format: "toon", rejectedLength: json.length }
-      : { text: json, format: "json", rejectedLength: toon.length };
+  // A value that would close the frame early is returned bare; the caller then
+  // labels it the old way rather than emitting a truncated frame.
+  const framed = !frameForge && (kept.length > 0 || json.length >= FRAME_MIN_CHARS);
+
+  if (toon !== undefined && toon.length < json.length) {
+    return {
+      text: framed ? frame("toon", toon, kept) : toon,
+      format: "toon",
+      rejectedLength: json.length,
+      framed,
+    };
   }
 
-  return toon.length < json.length
-    ? { text: withBlocks(toon, blocks), format: "toon", rejectedLength: json.length }
-    : { text: withBlocks(json, blocks), format: "json", rejectedLength: toon.length };
+  return {
+    text: framed ? frame("json", json, kept) : json,
+    format: "json",
+    rejectedLength: toon?.length ?? 0,
+    framed,
+  };
 }

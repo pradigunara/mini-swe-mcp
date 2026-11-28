@@ -80,10 +80,16 @@ export function formatCodeResult(result: CodeResult): string {
   }
   if (result.ok) {
     const rendered = renderResult(result.result);
-    // Name the format only when it is not plain text, so the model knows how to
-    // read the block without paying for a header on every string result.
-    const label = rendered.format === "text" ? "result" : `result ${rendered.format}`;
-    parts.push(`--- ${label} ---\n${clip(rendered.text)}`);
+    // A structured result frames itself with `<code_return format="...">`, so it
+    // needs no header here. Plain text has no frame, so it keeps a short label.
+    if (rendered.format === "text") {
+      parts.push(`--- result ---\n${clip(rendered.text)}`);
+    } else if (rendered.framed) {
+      parts.push(clip(rendered.text));
+    } else {
+      // Unframed because the value would have closed the frame early.
+      parts.push(`--- result ${rendered.format} ---\n${clip(rendered.text)}`);
+    }
   } else if (result.error) {
     const code = result.error.code ? `${result.error.code}: ` : "";
     parts.push(`--- error ---\n${code}${result.error.message}`);

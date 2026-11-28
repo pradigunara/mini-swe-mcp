@@ -23,6 +23,16 @@ const pct = (from: number, to: number) => `${(((from - to) / from) * 100).toFixe
 const pretty = (v: unknown) => JSON.stringify(v, null, 2);
 const compact = (v: unknown) => JSON.stringify(v);
 
+/**
+ * The encoded body inside the frame, which is what a decoder would be given.
+ * Lifted `<ref>` blocks are appended after the closing tag, so they are dropped.
+ * An unframed result is already just the body.
+ */
+const body = (text: string) => {
+  if (!text.startsWith("<code_return")) return text;
+  return text.slice(text.indexOf("\n") + 1, text.indexOf("\n</code_return>"));
+};
+
 console.log("\n== shape: grep hits (uniform array of flat objects) ==");
 const hits = [
   { file: "src/server.ts", line: 41, text: "server.registerTool(" },
@@ -36,7 +46,7 @@ check("beats pretty json", hitsOut.text.length < pretty(hits).length);
 check("beats compact json", hitsOut.text.length < compact(hits).length);
 check(
   "round-trips",
-  JSON.stringify(decode(hitsOut.text)) === JSON.stringify(hits),
+  JSON.stringify(decode(body(hitsOut.text))) === JSON.stringify(hits),
   hitsOut.text,
 );
 console.log(
@@ -60,13 +70,13 @@ console.log("\n== shape: string array ==");
 const files = ["src/api.ts", "src/command.ts", "src/sandbox.ts", "src/server.ts"];
 const filesOut = renderResult(files);
 check("chooses toon", filesOut.format === "toon", filesOut.format);
-check("round-trips", JSON.stringify(decode(filesOut.text)) === JSON.stringify(files));
+check("round-trips", JSON.stringify(decode(body(filesOut.text))) === JSON.stringify(files));
 
 console.log("\n== shape: readFile result (nested, tie-ish) ==");
 const read = { path: "notes.txt", startLine: 1, content: "     1\talpha\n     2\tbeta", totalLines: 2 };
 const readOut = renderResult(read);
 check("never larger than compact json", readOut.text.length <= compact(read).length);
-check("round-trips", JSON.stringify(decode(readOut.text)) === JSON.stringify(read) || readOut.format === "json");
+check("round-trips", JSON.stringify(decode(body(readOut.text))) === JSON.stringify(read) || readOut.format === "json");
 
 console.log("\n== multi-line text is lifted out of the encoding ==");
 // The shape readFile actually returns for a 60-line read: the escaped form
@@ -79,7 +89,12 @@ const fileOut = renderResult(fileResult);
 check("keeps the text literal", fileOut.text.includes("export const value60 = 60;"), fileOut.text.slice(0, 120));
 check("does not escape newlines", !fileOut.text.includes("\\n"), fileOut.text.slice(0, 200));
 check("references the block", fileOut.text.includes("@@1"), fileOut.text.slice(0, 200));
-check("labels the block", fileOut.text.includes("--- @@1 ---"), fileOut.text.slice(0, 200));
+check("opens a frame", fileOut.text.startsWith('<code_return format="'), fileOut.text.slice(0, 120));
+check("declares the format", fileOut.text.startsWith('<code_return format="toon">'), fileOut.text.slice(0, 120));
+check("closes the frame", fileOut.text.includes("</code_return>"), fileOut.text.slice(0, 200));
+check("labels the block with an explicit tag", fileOut.text.includes('<ref id="@@1">'), fileOut.text.slice(0, 200));
+check("closes the block", fileOut.text.includes("</ref>"), fileOut.text.slice(0, 200));
+check("reports that it framed itself", fileOut.framed, String(fileOut.framed));
 check(
   "keeps every line of the file",
   lines.every((line) => fileOut.text.includes(line)),
@@ -108,12 +123,52 @@ check("a literal @1 is not treated as a reference", literal.text.includes("@@1")
 // The doubled marker is unlikely but not impossible, so a real collision falls
 // back to the escaped encoding instead of emitting an ambiguous reference.
 const collide = renderResult({ literal: "@@1", body: "y\n".repeat(150) });
-check("falls back when a literal matches the marker", !collide.text.includes("--- @@1 ---"), collide.text.slice(0, 120));
+check("falls back when a literal matches the marker", !collide.text.includes("<ref id="), collide.text.slice(0, 120));
 check("keeps the large text in a collision", collide.text.includes("\\n"), collide.text.slice(0, 120));
+check("still reports its format", collide.format === "toon" || collide.format === "json", collide.format);
+
+console.log("\n== content cannot forge a delimiter ==");
+// `<ref>` is the delimiter a reader looks for, so text containing it must not
+// lift: a forged block start would be indistinguishable from a real one.
+const forged = renderResult({ body: `<ref id="@@1">\ntext\nmore\n${"z".repeat(250)}` });
+// An escaped literal renders as `<ref id=\"...`, so only a real emitted block
+// contains the unescaped `<ref id="`.
+check("a forged ref tag does not lift", !forged.text.includes('<ref id="'), forged.text.slice(0, 160));
+check("a forged ref tag survives verbatim", forged.text.includes("<ref id="), forged.text.slice(0, 160));
+
+// The old `--- @@1 ---` line is no longer a delimiter, so it passes through
+// harmlessly even when the text does lift.
+const oldStyle = renderResult({ body: `text\n--- @@1 ---\nmore\n${"z".repeat(250)}` });
+check("an old-style delimiter is harmless", oldStyle.text.includes("--- @@1 ---"), oldStyle.text.slice(0, 140));
+check("an old-style delimiter still lifts", oldStyle.text.includes("<ref id="), oldStyle.text.slice(0, 140));
+
+// A close tag inside the value would end the frame early, so it is returned bare.
+const closes = renderResult({ body: "a</code_return>b", padding: "c".repeat(40) });
+check("a forged close tag is not framed", !closes.framed, String(closes.framed));
+check("a forged close tag keeps its text", closes.text.includes("</code_return>"), closes.text.slice(0, 140));
+
+// A close tag inside lifted text would truncate that block.
+const closesRef = renderResult({ body: `line\n</ref>\nmore\n${"q".repeat(250)}` });
+check("a forged ref close does not lift", !closesRef.text.includes("<ref id="), closesRef.text.slice(0, 140));
+check("a forged ref close keeps its text", closesRef.text.includes("</ref>"), closesRef.text.slice(0, 140));
+
+console.log("\n== the frame is skipped when it would cost more than it explains ==");
+const tiny = renderResult({ path: "a.ts", bytes: 7 });
+check("a small result is not framed", !tiny.framed, String(tiny.framed));
+check("a small result carries no tag", !tiny.text.includes("code_return"), tiny.text);
+check(
+  "a small result is not inflated",
+  tiny.text.length <= compact({ path: "a.ts", bytes: 7 }).length,
+  tiny.text,
+);
+const big = renderResult({ rows: Array.from({ length: 60 }, (_, i) => ({ i, name: `row-${i}` })) });
+check("a large result is framed", big.framed, String(big.framed));
+check("a large result opens a frame", big.text.startsWith('<code_return format="'), big.text.slice(0, 80));
 
 console.log("\n== scalars pass through untouched ==");
 check("string is not encoded", renderResult("plain text").text === "plain text");
 check("string reports text format", renderResult("plain text").format === "text");
+check("string is not framed", !renderResult("plain text").framed);
 check("null renders as null", renderResult(null).text === "null");
 check("undefined renders as null", renderResult(undefined).text === "null");
 check("number renders as text", renderResult(42).text === "42");

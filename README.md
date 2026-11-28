@@ -219,31 +219,45 @@ return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
 
 Scalars are returned untouched: a string result is not wrapped or encoded.
 
-### Multi-line text is lifted out, not escaped
+### Results are framed, and multi-line text is lifted out
 
 A newline inside a JSON or TOON string is escaped as `\n`. That costs two characters instead of one
 and makes the reader parse `\n` instead of seeing a line break. So any string of 200 characters or
-more that contains a newline is replaced with a reference, and appended as literal text:
+more that contains a newline is replaced with a reference, and appended as a literal block. The whole
+result is wrapped in a frame that names its own format:
 
 ```
-path: lucia/commands/general/help-data.ts
-startLine: 1
-content: @@1
-totalLines: 383
-
---- @@1 ---
+<code_return format="toon">
+[2]{path,startLine,content,totalLines}:
+  lucia/commands/general/help-data.ts,1,@@1,383
+  lucia/types/storage/profile.ts,1,@@2,206
+</code_return>
+<ref id="@@1">
 1	// Admin commands intentionally have no category here: they live behind
 2	// /adminhelp (commands/admin/adminhelp.ts)
+</ref>
 ```
 
-The reference keeps the encoded part single-line, so TOON can still pick its tabular form for arrays.
+The frame exists for one reason: a bare `--- @@1 ---` line cannot say where a block *ends*, and file
+content can contain that line verbatim. Reading this project's own README forged a delimiter, so a
+reader saw two blocks where only one existed. An explicit closing tag fixes it.
+
 Measured on a 120-line read of a real file: 5,839 characters became 4,921, a 15.7% saving. Most of it
-came from the line numbering rather than the escaping.
+came from the line numbering rather than the escaping. The frame itself costs about 3% on a large
+result, so it is applied only when it earns that: a result of 400 characters or more, or one with
+lifted blocks. A smaller result is one line and needs no boundary, so it keeps the cheap
+`--- result toon ---` label instead of being more than doubled by tags.
 
 The marker is doubled on purpose. A single `@1` is ordinary text, so a short string value that
-happened to equal it would be indistinguishable from a reference. If a result does contain a literal
-`@@1`-style string, lifting is skipped for that result and the escaped encoding is used, so a
-reference can never be ambiguous.
+happened to equal it would be indistinguishable from a reference.
+
+Three cases fall back rather than risk an ambiguous result:
+
+| If the result contains | Then |
+| --- | --- |
+| A literal `@@N` string | Lifting is skipped; the escaped encoding is used. |
+| `<ref>` in the text | Lifting is skipped, so a block cannot be forged. |
+| `</code_return>` in the text | The frame is skipped; the old label is used. |
 
 Two related decisions:
 
