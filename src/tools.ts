@@ -41,7 +41,9 @@ export function readFile(
 
   const lines = readFileSync(target, "utf8").split("\n");
   const slice = lines.slice(start - 1, start - 1 + limit);
-  const numbered = slice.map((line, index) => `${String(start + index).padStart(6)}\t${line}`).join("\n");
+  // No width padding: at 7 characters per line it cost more than the escaping
+  // did, and `startLine` already tells the reader where the numbering starts.
+  const numbered = slice.map((line, index) => `${start + index}\t${line}`).join("\n");
 
   return {
     path: relative(target),

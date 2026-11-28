@@ -68,6 +68,36 @@ const readOut = renderResult(read);
 check("never larger than compact json", readOut.text.length <= compact(read).length);
 check("round-trips", JSON.stringify(decode(readOut.text)) === JSON.stringify(read) || readOut.format === "json");
 
+console.log("\n== multi-line text is lifted out of the encoding ==");
+// The shape readFile actually returns for a 60-line read: the escaped form
+// spent two characters per newline and one on every padded line number.
+const lines = Array.from({ length: 60 }, (_, i) => `${i + 1}\texport const value${i + 1} = ${i + 1};`);
+const fileText = lines.join("\n");
+const fileResult = { path: "src/big.ts", startLine: 1, content: fileText, totalLines: 60 };
+const fileOut = renderResult(fileResult);
+
+check("keeps the text literal", fileOut.text.includes("export const value60 = 60;"), fileOut.text.slice(0, 120));
+check("does not escape newlines", !fileOut.text.includes("\\n"), fileOut.text.slice(0, 200));
+check("references the block", fileOut.text.includes("@1"), fileOut.text.slice(0, 200));
+check("labels the block", fileOut.text.includes("--- @1 ---"), fileOut.text.slice(0, 200));
+check(
+  "keeps every line of the file",
+  lines.every((line) => fileOut.text.includes(line)),
+);
+check("beats the escaped encoding", fileOut.text.length < compact(fileResult).length);
+console.log(
+  `       compact=${compact(fileResult).length} lifted=${fileOut.text.length} ` +
+    `(saved ${pct(compact(fileResult).length, fileOut.text.length)})`,
+);
+
+// Multiple large strings each get their own reference.
+const two = renderResult({ first: "a\n".repeat(200), second: "b\n".repeat(200) });
+check("lifts each large string separately", two.text.includes("@1") && two.text.includes("@2"), two.text.slice(0, 200));
+
+// A short multi-line string is not worth the indirection.
+const short = renderResult({ note: "alpha\nbeta" });
+check("leaves a short multi-line string inline", !short.text.includes("@1"), short.text);
+
 console.log("\n== scalars pass through untouched ==");
 check("string is not encoded", renderResult("plain text").text === "plain text");
 check("string reports text format", renderResult("plain text").format === "text");

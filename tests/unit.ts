@@ -47,6 +47,12 @@ const echo = await runCommand("echo hello");
 check("runs a single command", echo.code === 0 && echo.output.includes("hello"), echo.output);
 check("reports argv", echo.argv.join(" ") === "echo hello", JSON.stringify(echo.argv));
 
+// Colour codes are noise to a model, so they are removed before the result is
+// encoded. A tool honouring a forced --color=always is the usual source.
+const colored = await runCommand("rg --color=always beta notes.txt");
+check("strips ANSI colour from output", !colored.output.includes("\u001b"), JSON.stringify(colored.output.slice(0, 80)));
+check("keeps the text around the colour", colored.output.includes("beta"), JSON.stringify(colored.output));
+
 const quoted = await runCommand('printf %s "a b"');
 check("tokenizes quoted arguments", quoted.output.trim() === "a b", JSON.stringify(quoted.output));
 
@@ -80,6 +86,11 @@ check("reports a missing binary", missing.code === 127, `${missing.code} ${missi
 console.log("\n== file tools ==");
 const read = readFile("notes.txt", { offset: 2, limit: 2 });
 check("reads a line range", read.content.includes("beta") && read.startLine === 2, read.content);
+check(
+  "numbers lines without width padding",
+  read.content.startsWith("2\t"),
+  JSON.stringify(read.content.slice(0, 12)),
+);
 
 await expectThrow("rejects ../ escape", () => readFile("../../etc/passwd"), "ESCAPES_ROOT");
 await expectThrow("rejects symlink escape (read)", () => readFile("escape_link"), "ESCAPES_ROOT");

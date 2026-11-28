@@ -15,6 +15,21 @@ export const MAX_TIMEOUT = 600;
 const SHELL_OPERATORS = /[;&|<>$`()*?\n\r]/;
 
 /**
+ * Terminal colour and cursor sequences.
+ *
+ * A model cannot use colour, so an SGR sequence is pure noise in its context: a
+ * coloured compiler log spends five characters per coloured token to convey
+ * nothing. Non-TTY output usually has none, but tools that honour a forced
+ * `--color=always` do, so the sequences are removed at the source.
+ */
+const ANSI =
+  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)|[@-Z\\-_=>])/g;
+
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI, "");
+}
+
+/**
  * Programs refused as argv[0]. This is an exact name check, so it cannot be
  * obfuscated the way a regex over a command string could. Shells and interpreters
  * are included because running one would restore the chaining this design removes.
@@ -205,7 +220,7 @@ export async function execArgv(
 
     return {
       code,
-      output: readFileSync(outFile, "utf8"),
+      output: stripAnsi(readFileSync(outFile, "utf8")),
       timedOut,
       cwd: label,
       ms: Date.now() - started,

@@ -10,6 +10,52 @@ export type Rendered = {
 };
 
 /**
+ * Strings at least this long, containing a newline, are lifted out of the
+ * structured encoding and appended as literal text.
+ *
+ * A newline inside a JSON or TOON string is escaped as `\n`, so it costs two
+ * characters instead of one and the reader sees `\n` rather than a line break.
+ * On a 400-line file that is 400 characters spent on line breaks alone, and the
+ * text stops being scannable. Lifting it keeps one character per newline.
+ */
+const BLOCK_MIN_CHARS = 200;
+
+type Block = { id: string; text: string };
+
+/**
+ * Replace liftable strings with a short reference, keeping the encoding
+ * single-line so TOON can still choose its tabular form.
+ */
+function liftBlocks(value: unknown): { shaped: unknown; blocks: Block[] } {
+  const blocks: Block[] = [];
+  const seen = new WeakSet<object>();
+
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      if (node.length < BLOCK_MIN_CHARS || !node.includes("\n")) return node;
+      const id = `@${blocks.length + 1}`;
+      blocks.push({ id, text: node });
+      return id;
+    }
+    if (typeof node !== "object" || node === null) return node;
+    if (seen.has(node)) return "[Circular]";
+    seen.add(node);
+    if (Array.isArray(node)) return node.map(walk);
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(node)) out[key] = walk(item);
+    return out;
+  };
+
+  return { shaped: walk(value), blocks };
+}
+
+/** Append the lifted text, labelled with the reference that points at it. */
+function withBlocks(body: string, blocks: Block[]): string {
+  if (!blocks.length) return body;
+  return `${body}\n\n${blocks.map((block) => `--- ${block.id} ---\n${block.text}`).join("\n\n")}`;
+}
+
+/**
  * JSON with cycles replaced by "[Circular]" rather than throwing.
  *
  * A sandbox result is arbitrary caller data, so a self-referential object is
@@ -53,17 +99,18 @@ export function renderResult(value: unknown): Rendered {
     return { text, format: "text", rejectedLength: 0 };
   }
 
-  const json = safeJson(value);
+  const { shaped, blocks } = liftBlocks(value);
+  const json = safeJson(shaped);
 
   let toon: string;
   try {
-    toon = encode(value);
+    toon = encode(shaped);
   } catch {
     // A value TOON cannot represent still renders as JSON.
-    return { text: json, format: "json", rejectedLength: 0 };
+    return { text: withBlocks(json, blocks), format: "json", rejectedLength: 0 };
   }
 
   return toon.length < json.length
-    ? { text: toon, format: "toon", rejectedLength: json.length }
-    : { text: json, format: "json", rejectedLength: toon.length };
+    ? { text: withBlocks(toon, blocks), format: "toon", rejectedLength: json.length }
+    : { text: withBlocks(json, blocks), format: "json", rejectedLength: toon.length };
 }

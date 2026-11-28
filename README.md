@@ -219,6 +219,39 @@ return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
 
 Scalars are returned untouched: a string result is not wrapped or encoded.
 
+### Multi-line text is lifted out, not escaped
+
+A newline inside a JSON or TOON string is escaped as `\n`. That costs two characters instead of one
+and makes the reader parse `\n` instead of seeing a line break. So any string of 200 characters or
+more that contains a newline is replaced with a reference, and appended as literal text:
+
+```
+path: lucia/commands/general/help-data.ts
+startLine: 1
+content: @1
+totalLines: 383
+
+--- @1 ---
+1	// Admin commands intentionally have no category here: they live behind
+2	// /adminhelp (commands/admin/adminhelp.ts)
+```
+
+The reference keeps the encoded part single-line, so TOON can still pick its tabular form for arrays.
+Measured on a 120-line read of a real file: 5,839 characters became 4,921, a 15.7% saving. Most of it
+came from the line numbering rather than the escaping.
+
+Two related decisions:
+
+- **Line numbers carry no width padding.** `1\t` instead of `     1\t` saves 5 characters per line,
+  which was the largest single waste in a `readFile` result. `startLine` already tells the reader
+  where the numbering begins.
+- **ANSI colour is stripped from command output.** A model cannot use colour, so an SGR sequence is
+  pure noise: five characters per coloured token. Non-TTY output usually has none, but a tool that
+  honours `--color=always` does. On a coloured compiler log this removed 35% of the bytes.
+
+`run` output benefits less from lifting than a file read does, because TOON already encoded it
+efficiently: the gain there is readability, not size.
+
 ## Skills
 
 The `skill` tool reads skill directories from `~/.agents/skills` (override with
@@ -408,7 +441,7 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
-| `src/serialize.ts` | Picks TOON or compact JSON per result, whichever is shorter. |
+| `src/serialize.ts` | Picks TOON or compact JSON per result, whichever is shorter, and lifts multi-line text into literal blocks. |
 | `src/skills.ts` | Skill discovery, frontmatter parsing, contained reads, script execution. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
