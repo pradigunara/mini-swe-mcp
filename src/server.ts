@@ -2,10 +2,15 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 
+import pkg from "../package.json" with { type: "json" };
+
 import { API_DOC } from "./api.ts";
 import { DEFAULT_TIMEOUT, MAX_TIMEOUT, formatRun, runCommand } from "./command.ts";
 import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
 import { ToolError, assertUsableRoot, rootSource, workspaceRoot } from "./workspace.ts";
+
+/** Single source of truth: the version in package.json. */
+export const VERSION: string = pkg.version;
 
 function errorText(error: unknown): string {
   if (error instanceof ToolError) return `${error.code}: ${error.message}`;
@@ -14,7 +19,7 @@ function errorText(error: unknown): string {
 }
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "mini-swe-mcp", version: "0.2.0" });
+  const server = new McpServer({ name: "mini-swe-mcp", version: VERSION });
 
   server.registerTool(
     "run",
@@ -78,5 +83,5 @@ export async function main(): Promise<void> {
   assertUsableRoot();
   const server = createServer();
   await server.connect(new StdioServerTransport());
-  console.error(`mini-swe-mcp: workspace root ${workspaceRoot()} (from ${rootSource})`);
+  console.error(`mini-swe-mcp v${VERSION}: workspace root ${workspaceRoot()} (from ${rootSource})`);
 }
