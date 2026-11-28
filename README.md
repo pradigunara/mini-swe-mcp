@@ -26,9 +26,34 @@ matching prose.
 
 Requires [Bun](https://bun.sh) 1.2 or newer.
 
+Pin a release tag or commit. A bare `github:` spec is resolved once and then cached, so it will keep
+running the commit it first saw even after you push:
+
 ```bash
-bunx github:pradigunara/mini-swe-mcp
+bunx github:pradigunara/mini-swe-mcp#v0.2.1
 ```
+
+The suffix accepts a tag, a commit SHA, or a branch name:
+
+| Specifier | Behaviour |
+| --- | --- |
+| `#v0.2.1` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#17105f8` | Exact commit, same idea, stricter. |
+| `#main` | Resolved once, then cached. Goes stale after new commits. |
+| *(none)* | Same as `#main`, and the most likely to be stale. |
+
+`--force` and `--no-cache` did not refresh a stale `github:` spec in testing, because the
+spec-to-commit mapping is cached outside the package cache. Changing the specifier is the reliable
+way to move forward, which is another reason to pin.
+
+To upgrade, change the tag or SHA to the new release. List tags:
+
+```bash
+git ls-remote --tags https://github.com/pradigunara/mini-swe-mcp
+```
+
+The server prints `mini-swe-mcp v<version> (from <root source>)` on startup, so a stale cache is
+visible rather than silent.
 
 `bunx` runs the TypeScript entry point directly, so there is no build step and no compiled artifact.
 Nothing is published to npm; `github:` is the distribution channel.
@@ -61,7 +86,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.2.1"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -81,7 +106,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.2.1"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
