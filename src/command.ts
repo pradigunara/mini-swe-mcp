@@ -137,34 +137,31 @@ function groupLeaderPrefix(): string[] {
 }
 
 /**
- * Run a single command with no shell.
+ * Execute an already-validated argv with no shell, in a directory the caller has
+ * already checked.
+ *
+ * This is the low-level primitive. `runCommand` adds tokenizing and workspace
+ * confinement on top; skill scripts call it directly because they live outside
+ * the workspace root and do their own containment check.
  *
  * Safety properties:
  *  - No shell, so arguments cannot be re-interpreted. `;`, `$(...)`, and quoting
  *    tricks have no meaning here.
- *  - argv[0] is checked by exact name, not by regex.
  *  - stdin is closed, so a command cannot consume the JSON-RPC pipe.
  *  - Output goes to a temp file, so a backgrounded child holding a pipe open
  *    cannot stall the read.
  *  - A timeout kills the whole process group, leaving no orphans.
  */
-export async function runCommand(
-  command: string,
-  options: { cwd?: string; timeout?: number } = {},
+export async function execArgv(
+  argv: string[],
+  options: { cwd: string; timeout?: number; cwdLabel?: string },
 ): Promise<RunResult> {
-  const argv = tokenize(command);
-  validateArgv(argv);
-
-  const cwd = confine(options.cwd ?? ".");
-  if (!statSync(cwd).isDirectory()) {
-    throw new ToolError("NOT_A_DIRECTORY", `cwd is not a directory: ${options.cwd ?? "."}`);
-  }
-
   const timeoutMs = clampTimeout(options.timeout) * 1000;
   const dir = mkdtempSync(path.join(tmpdir(), "mini-swe-mcp-"));
   const outFile = path.join(dir, "out");
   const fd = openSync(outFile, "w");
   const started = Date.now();
+  const label = options.cwdLabel ?? options.cwd;
 
   let timedOut = false;
   try {
@@ -172,7 +169,7 @@ export async function runCommand(
     try {
       proc = Bun.spawn({
         cmd: [...groupLeaderPrefix(), ...argv],
-        cwd,
+        cwd: options.cwd,
         env: process.env,
         stdin: "ignore",
         stdout: fd,
@@ -184,7 +181,7 @@ export async function runCommand(
         code: 127,
         output: `failed to execute ${argv[0]}: ${message}`,
         timedOut: false,
-        cwd: relative(cwd),
+        cwd: label,
         ms: Date.now() - started,
         argv,
       };
@@ -210,7 +207,7 @@ export async function runCommand(
       code,
       output: readFileSync(outFile, "utf8"),
       timedOut,
-      cwd: relative(cwd),
+      cwd: label,
       ms: Date.now() - started,
       argv,
     };
@@ -218,6 +215,27 @@ export async function runCommand(
     closeSync(fd);
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Run a single command from the model, confined to the workspace root.
+ *
+ * `argv[0]` is checked by exact name rather than by regex, which is possible
+ * because no shell is involved.
+ */
+export async function runCommand(
+  command: string,
+  options: { cwd?: string; timeout?: number } = {},
+): Promise<RunResult> {
+  const argv = tokenize(command);
+  validateArgv(argv);
+
+  const cwd = confine(options.cwd ?? ".");
+  if (!statSync(cwd).isDirectory()) {
+    throw new ToolError("NOT_A_DIRECTORY", `cwd is not a directory: ${options.cwd ?? "."}`);
+  }
+
+  return execArgv(argv, { cwd, timeout: options.timeout, cwdLabel: relative(cwd) });
 }
 
 export function formatRun(result: RunResult): string {

@@ -5,7 +5,10 @@ import * as z from "zod/v4";
 import pkg from "../package.json" with { type: "json" };
 
 import { API_DOC } from "./api.ts";
+import { formatRun } from "./command.ts";
 import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
+import { renderResult } from "./serialize.ts";
+import { listSkills, loadSkill, readSkillFile, runSkillScript } from "./skills.ts";
 import { ToolError, assertUsableRoot, rootSource, workspaceRoot } from "./workspace.ts";
 
 /** Single source of truth: the version in package.json. */
@@ -17,8 +20,113 @@ function errorText(error: unknown): string {
   return `ERROR: ${err?.message ?? String(error)}`;
 }
 
+const SKILL_DESCRIPTION =
+  "Reusable instruction sets (skills) from disk: a directory with SKILL.md plus optional " +
+  "references/, scripts/, and assets/.\n" +
+  "The full skill list is in this server's instructions. Load the matching skill and read its " +
+  "SKILL.md before acting; skills encode this user's preferred workflow, so follow them instead " +
+  "of improvising.\n" +
+  "Actions: list (refresh the list, including skills added since startup), load (full SKILL.md for " +
+  "one skill), file (read one file inside a skill), run (execute a script from its scripts/ dir).\n" +
+  "Every skill is listed, including ones marked disable-model-invocation (shown as hidden); " +
+  "use those only when the user asks for them by name.";
+
+/**
+ * Server instructions, delivered once in the `initialize` response.
+ *
+ * The skill list belongs here rather than in a tool description: `instructions`
+ * is sent once per session, while a tool description is resent on every request.
+ * Putting ~1,400 tokens of skill catalogue in the description would cost that on
+ * every turn; here it costs it once.
+ *
+ * A missing or unreadable skills directory must not stop the server from
+ * starting, so failures degrade to a note.
+ */
+function buildInstructions(): string {
+  const base =
+    "This server exposes `skill` for reusable instruction sets and `code` for running JavaScript " +
+    "with shell and file tools in scope. Prefer `code` for anything multi-step.";
+
+  let skills: ReturnType<typeof listSkills>;
+  try {
+    skills = listSkills();
+  } catch (error) {
+    return `${base}\n\nSkills unavailable: ${errorText(error)}`;
+  }
+
+  if (!skills.length) return `${base}\n\nNo skills found.`;
+
+  const lines = skills.map((s) => {
+    const flag = s.hidden ? " [hidden: use only when asked by name]" : "";
+    return `- ${s.name}${flag}: ${s.description}`;
+  });
+
+  return (
+    `${base}\n\n` +
+    `Available skills (${skills.length}). Load the one that matches the task with ` +
+    `skill({action:"load", name}).\n\n${lines.join("\n")}`
+  );
+}
+
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "mini-swe-mcp", version: VERSION });
+  const server = new McpServer(
+    { name: "mini-swe-mcp", version: VERSION },
+    { instructions: buildInstructions() },
+  );
+
+  server.registerTool(
+    "skill",
+    {
+      description: SKILL_DESCRIPTION,
+      inputSchema: z.object({
+        action: z.enum(["list", "load", "file", "run"]),
+        name: z.string().optional().describe("Skill name"),
+        path: z.string().optional().describe("File in the skill, or scripts/x.py for run"),
+        args: z.array(z.string()).optional().describe("Script arguments, not shell-interpreted"),
+        includeHidden: z
+          .boolean()
+          .optional()
+          .describe("list: set false to omit disable-model-invocation skills (default true)"),
+      }),
+    },
+    async ({ action, name, path: filePath, args, includeHidden }) => {
+      try {
+        switch (action) {
+          case "list": {
+            const skills = listSkills({ includeHidden });
+            if (!skills.length) {
+              return { content: [{ type: "text", text: "no skills found" }] };
+            }
+            const rendered = renderResult(
+              skills.map((s) => ({ name: s.name, description: s.description, hidden: s.hidden })),
+            );
+            return { content: [{ type: "text", text: `${skills.length} skill(s)\n${rendered.text}` }] };
+          }
+          case "load": {
+            if (!name) throw new ToolError("BAD_ARGUMENT", "load requires a skill name");
+            const skill = loadSkill(name);
+            const header = `# ${skill.name}\n\n${skill.description}`;
+            const files = skill.files.length ? `\n\nFiles in this skill:\n${skill.files.join("\n")}` : "";
+            return { content: [{ type: "text", text: `${header}${files}\n\n---\n\n${skill.body}` }] };
+          }
+          case "file": {
+            if (!name) throw new ToolError("BAD_ARGUMENT", "file requires a skill name");
+            if (!filePath) throw new ToolError("BAD_ARGUMENT", "file requires a path");
+            const file = readSkillFile(name, filePath);
+            return { content: [{ type: "text", text: `# ${name}/${file.path}\n\n${file.content}` }] };
+          }
+          case "run": {
+            if (!name) throw new ToolError("BAD_ARGUMENT", "run requires a skill name");
+            if (!filePath) throw new ToolError("BAD_ARGUMENT", "run requires a script path");
+            const result = await runSkillScript(name, filePath, { args });
+            return { content: [{ type: "text", text: formatRun(result) }] };
+          }
+        }
+      } catch (error) {
+        return { content: [{ type: "text", text: errorText(error) }] };
+      }
+    },
+  );
 
   server.registerTool(
     "code",

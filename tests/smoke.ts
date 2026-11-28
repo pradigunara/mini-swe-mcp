@@ -29,9 +29,21 @@ await client.connect(
 
 const { tools } = await client.listTools();
 console.log("TOOLS:", tools.map((t) => t.name).join(", "));
-if (tools.length !== 1 || tools[0]?.name !== "code") {
-  throw new Error(`expected exactly one tool named code, got ${tools.map((t) => t.name).join(", ")}`);
+const names = tools.map((t) => t.name).sort();
+if (JSON.stringify(names) !== JSON.stringify(["code", "skill"])) {
+  throw new Error(`expected exactly code and skill, got ${names.join(", ")}`);
 }
+
+// The skill catalogue must arrive in initialize, not require a tool call.
+const instructions = client.getInstructions() ?? "";
+console.log(`INSTRUCTIONS: ${instructions.length} chars`);
+if (!instructions.includes("Available skills")) {
+  throw new Error("instructions do not list skills");
+}
+if (!instructions.includes("small-prs")) {
+  throw new Error("instructions are missing a known skill name");
+}
+console.log(`[instructions list skills] yes`);
 
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {
   const result = await client.callTool({ name, arguments: toolArgs });
@@ -66,6 +78,14 @@ const tabular = await call("code", {
 ];`,
 });
 console.log(`\n[tabular uses toon] ${tabular.includes("result toon") ? "yes" : "NO"}`);
+
+// Skills come from the real directory, which exists on this machine.
+const listed = await call("skill", { action: "list" });
+console.log(`\n[skill list toon] ${listed.includes("description") ? "yes" : "NO"}`);
+await call("skill", { action: "list", includeHidden: true });
+await call("skill", { action: "load", name: "exa-axi" });
+await call("skill", { action: "file", name: "exa-axi", path: "SKILL.md" });
+await call("skill", { action: "load", name: "../../etc/passwd" });
 
 await client.close();
 rmSync(ROOT, { recursive: true, force: true });

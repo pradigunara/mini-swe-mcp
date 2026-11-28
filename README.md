@@ -1,7 +1,6 @@
 # mini-swe-mcp
 
-An MCP server that gives an **external** agent a sandboxed shell and file tools on this machine, through
-a single tool that runs JavaScript.
+An MCP server that gives an **external** agent a sandboxed shell, file tools, and skills on this machine.
 
 This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent works because it needs almost
 nothing but bash; this server exposes that same capability to a client such as Claude Desktop or
@@ -11,13 +10,18 @@ One tool:
 
 | Tool | Purpose |
 | --- | --- |
+| `skill` | Discover and load reusable instruction sets from `~/.agents/skills`. |
 | `code` | Run JavaScript with `run`, `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and `grep` in scope. |
 
-There is deliberately no second tool. A separate `run` tool was removed in `v0.2.3`: its schema cost
+There is deliberately no separate command tool. A `run` tool was removed in `v0.2.3`: its schema cost
 about 195 tokens in `tools/list`, which a client sends on every request, to save about 5 output tokens
 per command and 18ms of worker startup. Break-even was roughly 39 commands per turn, so the arithmetic
 did not support it. `run("git status")` is one line inside `code`, and `run` is bound as a bare global
 so it needs no prefix.
+
+`skill` is a second tool because discovery needs to be visible before the model knows to look. Its
+trimmed schema costs about 300 tokens per request, which is the price of discoverability. The skill
+catalogue itself is delivered once in the server's `instructions` rather than in the description.
 
 The command runner is called `run`, not `bash`, on purpose. It never invokes a shell, so a name
 promising shell features would be a trap: a model would reach for `ls | head` and lose a turn. The
@@ -36,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.2.2
+bunx github:pradigunara/mini-swe-mcp#v0.3.0
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.2.2` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.0` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -92,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.2.2"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.0"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -112,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.2.2"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.0"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -215,6 +219,72 @@ return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
 
 Scalars are returned untouched: a string result is not wrapped or encoded.
 
+## Skills
+
+The `skill` tool reads skill directories from `~/.agents/skills` (override with
+`MINI_SWE_MCP_SKILLS`). A skill is a directory containing `SKILL.md` with YAML frontmatter, plus
+optional `references/`, `scripts/`, and `assets/`.
+
+```
+skill: list                              -> names, descriptions, hidden flag
+skill: load    name: small-prs           -> full SKILL.md body, verbatim
+skill: file    name: split, path: references/preflight.md
+skill: run     name: tmux, path: scripts/find-sessions.sh, args: []
+```
+
+This is progressive disclosure, which the numbers make necessary:
+
+| What | Size | When |
+| --- | --- | --- |
+| Skill catalogue in server `instructions` | 6,127 chars (~1,532 tokens) | once per session |
+| Discovery via `skill({action:"list"})` | 5,688 chars (~1,422 tokens) | only when called |
+| All SKILL.md bodies | 114,698 chars (~28,675 tokens) | never sent wholesale |
+| The `skill` tool schema | 1,202 chars (~300 tokens) | every request |
+
+**The skill list arrives at startup, not on request.** It goes in the server's `instructions`, which
+the MCP `initialize` response carries once per session. That is the key distinction: a tool description
+is resent on every request, so putting ~1,400 tokens of catalogue there would cost it on every turn,
+while `instructions` costs it once.
+
+One consequence worth knowing: the list is a snapshot. A skill added mid-session appears only after
+calling `skill({action:"list"})`, which re-reads the directory.
+
+Note the SDK detail that makes this work: `instructions` is the **second** argument to `McpServer`.
+Passing it inside the server-info object is silently ignored, and the catalogue would never be sent.
+
+```ts
+new McpServer({ name: "mini-swe-mcp", version: VERSION }, { instructions: buildInstructions() });
+```
+
+**Hidden skills are listed.** Half of a typical set carries `disable-model-invocation: true`. That flag
+assumes a harness with slash-command completion; an MCP client has no such UI, so hiding the skill
+would make it unreachable rather than merely unlisted. Every skill appears, with `hidden: true` marking
+the ones meant to be requested by name. Pass `includeHidden: false` to get the old filtering.
+
+**Frontmatter handling.** `name`, `description`, and `disable-model-invocation` are parsed into fields;
+other keys (`license`, `allowed-tools`, `metadata`, ...) are returned in `load`'s `meta`. The body is
+returned verbatim, including its own frontmatter block.
+
+### What the skill tool can do
+
+| Action | Capability |
+| --- | --- |
+| `list`, `load`, `file` | Read-only, confined to the skill directory |
+| `run` | Executes a script from that skill's `scripts/` directory only |
+
+Containment is structural, not a denylist:
+
+- A skill name must be a single path component matching `[A-Za-z0-9._-]+`, so `../x` and `/etc` never
+  reach the filesystem.
+- `file` resolves the path and rejects anything outside the skill directory, including symlinks that
+  point out of it.
+- `run` requires the script to be inside `scripts/`, and executes it through its shebang interpreter
+  with the script path as an argument. It never uses `-c`, so an argument like `"$(id)"` arrives
+  literally rather than being expanded. A script without a shebang and without an exec bit is refused.
+
+**`run` executes third-party code.** A skill is as trusted as its source. Reading is safe; running is
+not. If you would not run the script by hand, do not expose the skill.
+
 ## Security model
 
 Read this before pointing it at a directory you care about.
@@ -284,10 +354,12 @@ bun run tests/smoke.ts      # end to end over stdio
 ```
 
 `tests/serialize.ts` covers the encoding choice, including that irregular nesting falls back to JSON.
-`tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file tools, and
-the sandbox (including that a runaway loop is killed and that host access from the worker is possible
-by design). `tests/root.ts` covers root resolution, including the refusal to start with a root of `/`
-or your home directory. `tests/smoke.ts` spawns the real server and drives it as an MCP client.
+`tests/skills.ts` covers skill discovery, folded YAML, hidden-skill filtering, and containment (name
+traversal, `..` escapes, symlinks out of a skill, scripts outside `scripts/`, and a non-expanded
+argument). `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file
+tools, and the sandbox (including that a runaway loop is killed and that host access from the worker is
+possible by design). `tests/root.ts` covers root resolution, including the refusal to start with a root
+of `/` or your home directory. `tests/smoke.ts` spawns the real server and drives it as an MCP client.
 
 ## Layout
 
@@ -300,6 +372,7 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
 | `src/serialize.ts` | Picks TOON or compact JSON per result, whichever is shorter. |
+| `src/skills.ts` | Skill discovery, frontmatter parsing, contained reads, script execution. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
 
@@ -311,5 +384,6 @@ or your home directory. `tests/smoke.ts` spawns the real server and drives it as
 - `v0.2.3` removed the top-level `run` tool. Its schema cost ~195 tokens in `tools/list` on every
   request to save ~5 output tokens per command, so `code` is now the only tool. `run()` remains
   available as a bare global inside the sandbox.
+- `v0.3.0` added the `skill` tool, reading `~/.agents/skills` with progressive disclosure.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
