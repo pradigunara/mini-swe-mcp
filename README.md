@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.4
+bunx github:pradigunara/mini-swe-mcp#v0.3.5
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.4` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.5` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.4"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.5"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.4"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.5"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -478,9 +478,6 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.1.0` is the original Python implementation (`uv tool install git+...`), kept as a tag for
   reference. It exposed 7 tools and executed bash through a shell with a regex denylist.
 - `v0.2.2` added per-result encoding selection (TOON or compact JSON).
-- `v0.3.5` dropped TOON: structured results are compact JSON only, a uniform array of flat objects is
-  compacted to `{"fields":[...],"rows":[[...]]}`, and a lifted reference is written `$ref::@@1` in the
-  body so it cannot be mistaken for data. Pin `v0.3.5` or later.
 - `v0.2.3` removed the top-level `run` tool. Its schema cost ~195 tokens in `tools/list` on every
   request to save ~5 output tokens per command, so `code` is now the only tool. `run()` remains
   available as a bare global inside the sandbox.
@@ -496,6 +493,9 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   delimiter forgery found in `v0.3.2`: reading a file that contained `--- @@1 ---` produced two block
   labels where only one block existed.
 - `v0.3.4` frames every result, not just large ones, and moves `ok`, `ms`, and `timed_out` onto the
-  opening tag. Pin `v0.3.4` or later.
+  opening tag.
+- `v0.3.5` dropped TOON: structured results are compact JSON only, a uniform array of flat objects is
+  compacted to `{"fields":[...],"rows":[[...]]}`, and a lifted reference is written `$ref::@@1` in the
+  body so it cannot be mistaken for data. Pin `v0.3.5` or later.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
