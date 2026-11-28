@@ -1,10 +1,14 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
+# Dependencies
+node_modules/
 
-# Virtual environments
-.venv
+# Build output
+dist/
+build/
+
+# Logs and temp
+*.log
+.DS_Store
+
+# Local env
+.env
+.env.local

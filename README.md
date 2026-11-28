@@ -1,61 +1,33 @@
 # mini-swe-mcp
 
-An MCP server that gives an **external** agent a sandboxed bash shell and file tools on this machine.
+An MCP server that gives an **external** agent a sandboxed shell and a JavaScript code sandbox on this machine.
 
-This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent is effective because it needs
+This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent works because it needs almost
 nothing but bash; this server exposes that same capability to a client such as Claude Desktop or
-Cursor, so the client's own model does the reasoning and this process does the work.
+Cursor, so the client's model does the reasoning and this process does the work.
 
-## Tools
+Two tools, no more:
 
 | Tool | Purpose |
 | --- | --- |
-| `bash` | Run a shell command. Fresh subshell per call, no stdin, process group killed on timeout. |
-| `read_file` | Read a text file with line numbers. |
-| `write_file` | Create or fully overwrite a file; parent dirs created. |
-| `edit_file` | Exact-string replacement. Fails if the match is missing or ambiguous. |
-| `list_dir` | List a directory, directories first. |
-| `glob_files` | Find files by glob, e.g. `**/*.py`. |
-| `grep` | Search contents with ripgrep, Python fallback. |
+| `bash` | Run **one** command with **no shell**. Chaining, pipes, redirects, globbing, and `$VAR` are rejected. |
+| `code` | Run JavaScript with the file and shell tools in scope. Compose here. |
 
-Output is capped at 30k characters per call, keeping head and tail.
+That split is the whole design. `bash` cannot be tricked by shell quoting because no shell is
+involved, and `code` is where loops, conditionals, and error handling live. Tool failures throw
+errors carrying a `code`, so sandbox code branches on `e.code === "AMBIGUOUS_MATCH"` instead of
+matching prose.
 
 ## Install
 
-Install the CLI from GitHub with `uv`:
+Requires [Bun](https://bun.sh) 1.2 or newer.
 
 ```bash
-uv tool install git+https://github.com/pradigunara/mini-swe-mcp
+bunx github:pradigunara/mini-swe-mcp
 ```
 
-This puts `mini-swe-mcp` on your `PATH`. Verify it resolves:
-
-```bash
-which mini-swe-mcp
-```
-
-To upgrade later:
-
-```bash
-uv tool upgrade mini-swe-mcp
-```
-
-To remove it:
-
-```bash
-uv tool uninstall mini-swe-mcp
-```
-
-Requires Python 3.13+. `uv` fetches a suitable interpreter automatically.
-
-To hack on it locally instead:
-
-```bash
-git clone https://github.com/pradigunara/mini-swe-mcp
-cd mini-swe-mcp
-uv sync
-uv run mini-swe-mcp
-```
+`bunx` runs the TypeScript entry point directly, so there is no build step and no compiled artifact.
+Nothing is published to npm; `github:` is the distribution channel.
 
 ## Client configuration
 
@@ -68,74 +40,126 @@ Claude Desktop (`~/Library/Application Support/Claude/claude_desktop_config.json
 {
   "mcpServers": {
     "mini-swe": {
-      "command": "mini-swe-mcp",
+      "command": "bunx",
+      "args": ["github:pradigunara/mini-swe-mcp"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects" }
     }
   }
 }
 ```
 
-If `mini-swe-mcp` is not on the `PATH` your client inherits, give the absolute path instead.
-`uv` installs executables to `~/.local/bin` by default; `uv tool dir --bin` prints the directory.
+Cursor (`.cursor/mcp.json`) uses the same `mcpServers` shape. `bunx` caches the package after the
+first run, so startup is fast on subsequent launches.
 
-```json
-{
-  "mcpServers": {
-    "mini-swe": {
-      "command": "/home/adiguna/.local/bin/mini-swe-mcp",
-      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects" }
-    }
-  }
-}
+The server speaks **stdio only**. It opens no network port, so there is no transport auth to
+configure, and no way to reach it from another machine.
+
+## Usage
+
+`bash` runs one program with arguments:
+
+```
+bash: ls -la
+bash: git status
+bash: bun run typecheck
 ```
 
-Cursor (`.cursor/mcp.json`) uses the same `mcpServers` shape.
+These are rejected, with an error that names the operator:
 
-The server speaks **stdio only**. It opens no network port, so there is no transport-level auth to
-configure, and equally no way to reach it from another machine.
+```
+bash: ls | head            -> BAD_ARGUMENT (found: |)
+bash: cd sub && make       -> BAD_ARGUMENT (found: &)
+bash: echo x > out.txt     -> BAD_ARGUMENT (found: >)
+bash: ls *.txt             -> BAD_ARGUMENT (found: *)
+```
+
+Replace them with the right tool rather than working around the restriction:
+
+| Instead of | Use |
+| --- | --- |
+| `cd sub && make` | `bash` with `cwd: "sub"`, command `make` |
+| `ls \| head` | `code` with `tools.listDir(".").entries.slice(0, 10)` |
+| `echo x > f` | `code` with `tools.writeFile("f", "x")` |
+| `ls *.txt` | `code` with `tools.glob("**/*.txt")` |
+| `grep -r pat` | `code` with `tools.grep("pat")` |
+
+A composition that would be three chained shell commands:
+
+```js
+const files = tools.glob("**/*.ts");
+const results = [];
+for (const f of files) {
+  try {
+    const { content } = tools.readFile(f, { limit: 5 });
+    results.push({ f, head: content.trim() });
+  } catch (e) {
+    results.push({ f, error: e.code });
+  }
+}
+return results;
+```
 
 ## Security model
 
 Read this before pointing it at a directory you care about.
 
-**What holds:**
+**What holds, and is verifiable:**
 
-- Path arguments are resolved and must stay inside `MINI_SWE_MCP_ROOT`. `../` traversal and symlinks
-  that escape the root are rejected, because `Path.resolve()` follows symlinks before the check.
-- Commands run with `cwd` inside the root, stdin closed, and a default 120s timeout.
-- A timeout kills the whole process group, so no background children are orphaned.
-- The client cannot inject shell syntax through tool arguments that are not passed to a shell;
-  `grep` and `glob` build argument lists, not command strings.
+- **No shell is ever invoked.** `bash` tokenizes the command and spawns the argv directly. There is
+  no quoting, no `$()`, no backticks, no `\` escaping, so the entire class of shell-injection bypass
+  does not apply. This is why the guard is an exact `argv[0]` check instead of a regex over a
+  command string.
+- **Forbidden programs are refused by exact name**: `sudo`, `doas`, `su`, `mkfs`, `fdisk`, `dd of=/dev/...`,
+  `shutdown`, and shells/interpreters (`sh`, `bash`, `env`, `xargs`, `find -exec`) that would restore chaining.
+- **Path arguments cannot escape `MINI_SWE_MCP_ROOT`.** `../` traversal and symlinks pointing outside
+  the root are rejected, including through a symlinked parent of a not-yet-existing file.
+- **stdin is closed**, so a command cannot consume the JSON-RPC pipe and corrupt the protocol.
+- **Timeouts kill the process group**, so backgrounded children are not orphaned.
+- **The `code` worker is terminated on timeout**, which interrupts even a tight synchronous loop.
 
 **What does not hold:**
 
-- **`bash` can leave the root.** A shell can `cd /` or address absolute paths. The root is a default,
-  not a fence.
-- **`FORBIDDEN_PATTERNS` is a speed bump, not a jail.** It blocks obvious catastrophes (`sudo`,
-  `rm -rf /`, `mkfs`, `dd of=/dev/...`, fork bombs) but a determined or confused model can obfuscate
-  around a regex. Do not treat it as a guarantee.
-- **There is no per-call approval.** Every tool executes immediately, exactly like `mini --yolo`.
+- **The `code` sandbox is not a security boundary.** It is a worker thread, and inside it
+  `import("node:child_process")` and `import("node:fs")` both work. It exists so a runaway loop can be
+  killed, not to contain a hostile caller. Do not describe it as a jail.
+- **The forbidden-program list is a speed bump.** It catches confused models, and it cannot be
+  obfuscated by quoting (that is the point of dropping the shell), but `code` bypasses it entirely.
+- **There is no per-call approval.** Every tool executes immediately, equivalent to `mini --yolo`.
 
-For real isolation, run the server in a container with only the workspace bind-mounted, and point
-`MINI_SWE_MCP_ROOT` at the mount path.
+For real isolation, run the server inside a container with only the workspace bind-mounted, and point
+`MINI_SWE_MCP_ROOT` at the mount path. That is the only measure here that constrains a determined caller.
 
-## Verify
-
-```bash
-mkdir -p /tmp/mcpws && printf 'alpha\nbeta\n' > /tmp/mcpws/notes.txt
-SMOKE_ROOT=/tmp/mcpws uv run python tests/smoke_stdio.py
-```
-
-Spawns the server over stdio, lists tools, and exercises a call, a blocked command, and a path escape.
-To test an installed binary instead of the dev entry point:
+## Develop
 
 ```bash
-SMOKE_COMMAND=mini-swe-mcp SMOKE_ROOT=/tmp/mcpws uv run python tests/smoke_stdio.py
+git clone https://github.com/pradigunara/mini-swe-mcp
+cd mini-swe-mcp
+bun install
+bun run src/cli.ts          # run over stdio
+bun run typecheck
+bun run tests/unit.ts       # behavioral tests, no MCP transport
+bun run tests/smoke.ts      # end to end over stdio
 ```
+
+`tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file tools, and
+the sandbox (including that a runaway loop is killed and that host access from the worker is possible
+by design). `tests/smoke.ts` spawns the real server and drives it as an MCP client.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `src/cli.ts` | Entry point with a `bun` shebang, so `bunx` needs no build. |
+| `src/server.ts` | MCP wiring: two `registerTool` calls. |
+| `src/bash.ts` | Tokenizer, argv validation, shell-free execution. |
+| `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
+| `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
+| `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
+| `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
 
 ## Notes
 
-- Requires Python 3.13+ and `mcp>=2.3.0`. Note that MCP SDK v2 renamed `FastMCP` to `MCPServer`
-  (`mcp.server.mcpserver`); v1 examples that import `mcp.server.fastmcp` will not run here.
-- `grep` prefers `rg` when it is on `PATH` and falls back to a pure-Python walk that skips `.git`,
-  `node_modules`, `.venv`, and binary files.
+- `v0.1.0` is the original Python implementation (`uv tool install git+...`), kept as a tag for
+  reference. It exposed 7 tools and executed bash through a shell with a regex denylist.
+- The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
+  `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

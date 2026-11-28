@@ -1,0 +1,30 @@
+{
+  "name": "mini-swe-mcp",
+  "version": "0.2.0",
+  "description": "MCP server exposing a sandboxed bash shell and a code sandbox to external agents",
+  "type": "module",
+  "bin": {
+    "mini-swe-mcp": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "scripts": {
+    "start": "bun run src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun run tests/smoke.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/bun": "latest",
+    "typescript": "^5.9.0"
+  }
+}

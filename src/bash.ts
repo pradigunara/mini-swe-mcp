@@ -1,0 +1,229 @@
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { ToolError, clip, confine, relative } from "./workspace.ts";
+
+export const DEFAULT_TIMEOUT = 120;
+export const MAX_TIMEOUT = 600;
+
+/**
+ * Characters that mean "chain, redirect, expand, or glob". The command string is
+ * tokenized and executed WITHOUT a shell, so these can never be interpreted.
+ * Rejecting them up front turns a silent behavioural surprise into a clear error.
+ */
+const SHELL_OPERATORS = /[;&|<>$`()*?\n\r]/;
+
+/**
+ * Programs refused as argv[0]. This is an exact name check, so it cannot be
+ * obfuscated the way a regex over a command string could. Shells and interpreters
+ * are included because running one would restore the chaining this design removes.
+ */
+const FORBIDDEN_PROGRAMS = new Map<string, string>([
+  ["sudo", "privilege escalation"],
+  ["doas", "privilege escalation"],
+  ["su", "privilege escalation"],
+  ["mkfs", "filesystem modification"],
+  ["mke2fs", "filesystem modification"],
+  ["fdisk", "partition modification"],
+  ["parted", "partition modification"],
+  ["wipefs", "partition modification"],
+  ["shutdown", "system power state"],
+  ["reboot", "system power state"],
+  ["poweroff", "system power state"],
+  ["halt", "system power state"],
+  ["sh", "shell chaining"],
+  ["bash", "shell chaining"],
+  ["zsh", "shell chaining"],
+  ["dash", "shell chaining"],
+  ["ksh", "shell chaining"],
+  ["fish", "shell chaining"],
+  ["env", "shell chaining"],
+  ["xargs", "shell chaining"],
+  ["eval", "shell chaining"],
+  ["exec", "shell chaining"],
+]);
+
+export type BashResult = {
+  code: number;
+  output: string;
+  timedOut: boolean;
+  cwd: string;
+  ms: number;
+  argv: string[];
+};
+
+/**
+ * Split a command string into argv, honouring single and double quotes.
+ *
+ * There is no expansion of any kind: `$VAR`, `~`, and `*` stay literal. Since the
+ * command runs without a shell, that is the truthful behaviour rather than a
+ * limitation to work around.
+ */
+export function tokenize(command: string): string[] {
+  if (SHELL_OPERATORS.test(command)) {
+    const found = command.match(new RegExp(SHELL_OPERATORS.source, "g"))?.join(" ") ?? "";
+    throw new ToolError(
+      "BAD_ARGUMENT",
+      `shell operators are not supported (found: ${found}). ` +
+        "bash runs one command with no shell, so chaining, redirection, expansion, and " +
+        "globbing are unavailable. Use the code tool to compose calls, tools.glob for " +
+        "globbing, and the cwd argument instead of cd.",
+    );
+  }
+
+  const argv: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]!;
+
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (hasToken) {
+        argv.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += char;
+    hasToken = true;
+  }
+
+  if (quote) throw new ToolError("BAD_ARGUMENT", `unterminated ${quote} quote in command`);
+  if (hasToken) argv.push(current);
+  if (!argv.length) throw new ToolError("BAD_ARGUMENT", "command is empty");
+  return argv;
+}
+
+export function validateArgv(argv: string[]): void {
+  const program = path.basename(argv[0]!);
+  const reason = FORBIDDEN_PROGRAMS.get(program);
+  if (reason) {
+    throw new ToolError("BLOCKED", `blocked (${reason}): ${program} may not be executed`);
+  }
+  if (program === "dd" && argv.some((arg) => arg.startsWith("of=/dev/"))) {
+    throw new ToolError("BLOCKED", "blocked (raw disk write): dd of=/dev/...");
+  }
+  if (program === "find" && argv.includes("-exec")) {
+    throw new ToolError("BLOCKED", "blocked (shell chaining): find -exec");
+  }
+}
+
+export function clampTimeout(timeout: number | undefined): number {
+  const value = Math.floor(timeout ?? DEFAULT_TIMEOUT);
+  return Math.max(1, Math.min(value, MAX_TIMEOUT));
+}
+
+/** `setsid` puts the command in its own process group so a timeout can reap children too. */
+function groupLeaderPrefix(): string[] {
+  try {
+    return statSync("/usr/bin/setsid").isFile() ? ["setsid"] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Run a single command with no shell.
+ *
+ * Safety properties:
+ *  - No shell, so arguments cannot be re-interpreted. `;`, `$(...)`, and quoting
+ *    tricks have no meaning here.
+ *  - argv[0] is checked by exact name, not by regex.
+ *  - stdin is closed, so a command cannot consume the JSON-RPC pipe.
+ *  - Output goes to a temp file, so a backgrounded child holding a pipe open
+ *    cannot stall the read.
+ *  - A timeout kills the whole process group, leaving no orphans.
+ */
+export async function runBash(
+  command: string,
+  options: { cwd?: string; timeout?: number } = {},
+): Promise<BashResult> {
+  const argv = tokenize(command);
+  validateArgv(argv);
+
+  const cwd = confine(options.cwd ?? ".");
+  if (!statSync(cwd).isDirectory()) {
+    throw new ToolError("NOT_A_DIRECTORY", `cwd is not a directory: ${options.cwd ?? "."}`);
+  }
+
+  const timeoutMs = clampTimeout(options.timeout) * 1000;
+  const dir = mkdtempSync(path.join(tmpdir(), "mini-swe-mcp-"));
+  const outFile = path.join(dir, "out");
+  const fd = openSync(outFile, "w");
+  const started = Date.now();
+
+  let timedOut = false;
+  try {
+    let proc: ReturnType<typeof Bun.spawn>;
+    try {
+      proc = Bun.spawn({
+        cmd: [...groupLeaderPrefix(), ...argv],
+        cwd,
+        env: process.env,
+        stdin: "ignore",
+        stdout: fd,
+        stderr: fd,
+      });
+    } catch (error) {
+      const message = (error as { message?: string }).message ?? String(error);
+      return {
+        code: 127,
+        output: `failed to execute ${argv[0]}: ${message}`,
+        timedOut: false,
+        cwd: relative(cwd),
+        ms: Date.now() - started,
+        argv,
+      };
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+      } catch {
+        proc.kill("SIGKILL");
+      }
+    }, timeoutMs);
+
+    let code: number;
+    try {
+      code = await proc.exited;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    return {
+      code,
+      output: readFileSync(outFile, "utf8"),
+      timedOut,
+      cwd: relative(cwd),
+      ms: Date.now() - started,
+      argv,
+    };
+  } finally {
+    closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function formatBash(result: BashResult): string {
+  const header =
+    `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
+    (result.timedOut ? " note=timed out; process group killed" : "");
+  const body = result.output.trim() ? clip(result.output.replace(/\n+$/, "")) : "(no output)";
+  return `${header}\n${body}`;
+}

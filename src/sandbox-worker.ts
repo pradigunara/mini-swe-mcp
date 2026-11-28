@@ -1,0 +1,82 @@
+/**
+ * Sandbox worker. Runs caller-supplied JavaScript with the tool API in scope.
+ *
+ * This is a separate worker rather than the server's main thread for one reason:
+ * a runaway loop can be terminated from the parent. It is NOT a security
+ * boundary. Code here has the same filesystem and process access as `bash`.
+ */
+import { createApi } from "./api.ts";
+import { configureRoot } from "./workspace.ts";
+
+const MAX_LOG_CHARS = 20_000;
+
+type Outbound =
+  | { ok: true; result: unknown; logs: string[] }
+  | { ok: false; error: { code?: string; message: string; stack?: string }; logs: string[] };
+
+const logs: string[] = [];
+let logChars = 0;
+
+function record(args: unknown[]): void {
+  if (logChars >= MAX_LOG_CHARS) return;
+  const line = args
+    .map((arg) => {
+      if (typeof arg === "string") return arg;
+      try {
+        return JSON.stringify(arg);
+      } catch {
+        return String(arg);
+      }
+    })
+    .join(" ");
+  logChars += line.length;
+  logs.push(line);
+}
+
+// Capture console output so the caller sees it in the tool result instead of
+// losing it to the worker's stderr.
+for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+  console[level] = (...args: unknown[]) => {
+    record(level === "log" ? args : [`[${level}]`, ...args]);
+  };
+}
+
+/** Make a return value safe to structured-clone; fall back to a string form. */
+function safeValue(value: unknown): unknown {
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return String(value);
+  }
+}
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+  ...args: string[]
+) => (...values: unknown[]) => Promise<unknown>;
+
+/** Worker scope, typed locally so we do not need the DOM lib. */
+const scope = globalThis as unknown as {
+  onmessage: ((event: MessageEvent<{ code: string; root: string }>) => void) | null;
+  postMessage: (message: Outbound) => void;
+};
+
+scope.onmessage = async (event: MessageEvent<{ code: string; root: string }>) => {
+  const code = event.data?.code ?? "";
+  // A worker does not see env mutations from the parent, so the root arrives here.
+  if (event.data?.root) configureRoot(event.data.root);
+  const api = createApi();
+
+  try {
+    const fn = new AsyncFunction("tools", code);
+    const result = await fn(api);
+    scope.postMessage({ ok: true, result: safeValue(result), logs });
+  } catch (error) {
+    const err = error as { code?: string; message?: string; stack?: string };
+    scope.postMessage({
+      ok: false,
+      error: { code: err?.code, message: err?.message ?? String(error), stack: err?.stack },
+      logs,
+    });
+  }
+};
