@@ -15,7 +15,7 @@ writeFileSync(`${ROOT}/notes.txt`, "alpha\nbeta\ngamma\nbeta\n");
 writeFileSync(`${ROOT}/sub/app.ts`, "const x = 1;\nconsole.log(x);\n");
 symlinkSync("/etc/passwd", `${ROOT}/escape_link`);
 
-const { runCommand } = await import("../src/command.ts");
+const { runCommand, clampTimeout, DEFAULT_TIMEOUT, MAX_TIMEOUT } = await import("../src/command.ts");
 const { editFile, glob, grep, listDir, readFile, writeFile } = await import("../src/tools.ts");
 const { runCode, formatCodeResult } = await import("../src/sandbox.ts");
 const { ToolError, configureRoot } = await import("../src/workspace.ts");
@@ -79,6 +79,18 @@ writeFileSync(`${ROOT}/sub/app.ts`, "const x = 1;\nconsole.log(x);\n");
 
 const timed = await runCommand("sleep 100", { timeout: 1 });
 check("kills on timeout", timed.timedOut && timed.ms < 4000, `ms=${timed.ms}`);
+
+// The sandbox budget caps a `run` that asks for more time than the call has.
+const capped = await runCommand("sleep 100", { timeout: 600, cap: 1 });
+check("clamps a run to the sandbox budget", capped.timedOut && capped.ms < 4000, `ms=${capped.ms}`);
+check("clampTimeout honours the cap", clampTimeout(600, 2) === 2, String(clampTimeout(600, 2)));
+check("clampTimeout ignores a zero cap", clampTimeout(5, 0) === 5, String(clampTimeout(5, 0)));
+check(
+  "clampTimeout defaults to the configured default",
+  clampTimeout(undefined) === DEFAULT_TIMEOUT,
+  `${clampTimeout(undefined)} vs ${DEFAULT_TIMEOUT}`,
+);
+check("clampTimeout respects the ceiling", clampTimeout(MAX_TIMEOUT + 1000) === MAX_TIMEOUT, String(clampTimeout(MAX_TIMEOUT + 1000)));
 
 const missing = await runCommand("definitely-not-a-real-binary-xyz");
 check("reports a missing binary", missing.code === 127, `${missing.code} ${missing.output}`);

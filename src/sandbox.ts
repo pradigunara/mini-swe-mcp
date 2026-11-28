@@ -1,8 +1,14 @@
+import { DEFAULT_TIMEOUT, MAX_TIMEOUT } from "./command.ts";
 import { renderResult } from "./serialize.ts";
 import { ToolError, clip, workspaceRoot } from "./workspace.ts";
 
-export const DEFAULT_CODE_TIMEOUT = 60;
-export const MAX_CODE_TIMEOUT = 300;
+/**
+ * The `code` timeout is the outer envelope for everything the call does, so it
+ * shares its default and ceiling with `run`. When the two disagreed, a `run`
+ * asking for 300s was still killed by a `code` call capped at 60s.
+ */
+export const DEFAULT_CODE_TIMEOUT = DEFAULT_TIMEOUT;
+export const MAX_CODE_TIMEOUT = MAX_TIMEOUT;
 
 export type CodeResult = {
   ok: boolean;
@@ -47,7 +53,12 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
       finish({
         ok: false,
         logs: [],
-        error: { code: "TIMEOUT", message: `code timed out after ${timeoutMs / 1000}s` },
+        error: {
+          code: "TIMEOUT",
+          message:
+            `code timed out after ${timeoutMs / 1000}s. Raise it with the code tool's timeout ` +
+            "argument, or set MINI_SWE_MCP_TIMEOUT (and MINI_SWE_MCP_MAX_TIMEOUT if it exceeds the cap)",
+        },
         timedOut: true,
         ms: Date.now() - started,
       });
@@ -67,7 +78,9 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
       });
     };
 
-    worker.postMessage({ code, root: workspaceRoot() });
+    // The budget lets `run` clamp to the time actually left, so an inner timeout
+    // can never be larger than the outer one.
+    worker.postMessage({ code, root: workspaceRoot(), budgetMs: timeoutMs });
   });
 }
 

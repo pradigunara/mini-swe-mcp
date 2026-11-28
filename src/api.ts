@@ -1,4 +1,4 @@
-import { runCommand } from "./command.ts";
+import { DEFAULT_TIMEOUT, MAX_TIMEOUT, runCommand } from "./command.ts";
 import { editFile, glob, grep, listDir, readFile, writeFile } from "./tools.ts";
 import { workspaceRoot } from "./workspace.ts";
 
@@ -7,8 +7,12 @@ import { workspaceRoot } from "./workspace.ts";
  *
  * Tool failures throw an Error with a `code` property, so sandbox code can catch
  * and branch on the failure kind instead of pattern-matching prose.
+ *
+ * `remainingSeconds` reports the time left in the outer `code` budget, so `run`
+ * clamps to it. Without that, `run(cmd, { timeout: 600 })` inside a call with
+ * 20s left would be killed by the worker with no explanation.
  */
-export function createApi() {
+export function createApi(remainingSeconds?: () => number) {
   return {
     root: workspaceRoot(),
     readFile,
@@ -17,7 +21,8 @@ export function createApi() {
     listDir,
     glob,
     grep,
-    run: runCommand,
+    run: (command: string, options: { cwd?: string; timeout?: number } = {}) =>
+      runCommand(command, { ...options, cap: remainingSeconds?.() }),
   };
 }
 
@@ -51,6 +56,13 @@ AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
 \`run\` executes ONE command with no shell: chaining, pipes, redirection, globbing, and
 variable expansion are rejected. Compose here instead. Use \`cwd\` instead of \`cd\`, and
 \`tools.glob\` instead of a glob argument.
+
+\`timeout\` is in seconds and is clamped to the time left in the \`code\` call, so a long
+command needs a larger \`code\` timeout as well. Default ${DEFAULT_TIMEOUT}s, ceiling
+${MAX_TIMEOUT}s, both set by MINI_SWE_MCP_TIMEOUT and MINI_SWE_MCP_MAX_TIMEOUT.
+
+  // a slow test suite: raise both layers
+  // code({ timeout: 600, code: 'return await run("bun run test")' })
 
   // instead of: cd sub && bun test
   await run("bun test", { cwd: "sub" });

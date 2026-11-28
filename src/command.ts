@@ -4,8 +4,26 @@ import path from "node:path";
 
 import { ToolError, clip, confine, relative } from "./workspace.ts";
 
-export const DEFAULT_TIMEOUT = 120;
-export const MAX_TIMEOUT = 600;
+/** Read a positive whole number of seconds from the environment. */
+function envSeconds(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+/**
+ * Timeout defaults are configurable because a test suite is a normal thing to
+ * run through `run`, and a hardcoded 120s would kill it with no way to adjust.
+ *
+ * `MINI_SWE_MCP_TIMEOUT` is the default for both a `run` command and a whole
+ * `code` call, so the two layers agree. When they disagreed, a `run` that asked
+ * for 300s was still killed by a `code` call capped at 60s.
+ */
+export const DEFAULT_TIMEOUT = envSeconds("MINI_SWE_MCP_TIMEOUT", 120);
+
+/** A ceiling so a single call cannot hang the server indefinitely. */
+export const MAX_TIMEOUT = Math.max(DEFAULT_TIMEOUT, envSeconds("MINI_SWE_MCP_MAX_TIMEOUT", 600));
 
 /**
  * Characters that mean "chain, redirect, expand, or glob". The command string is
@@ -137,9 +155,18 @@ export function validateArgv(argv: string[]): void {
   }
 }
 
-export function clampTimeout(timeout: number | undefined): number {
+/**
+ * Clamp a requested timeout to the ceiling, and to `cap` when the caller has
+ * less time available.
+ *
+ * `cap` exists because a `run` inside `code` shares the sandbox's budget. Asking
+ * for 600s inside a call that has 20s left would just be killed by the worker,
+ * so the effective timeout is the smaller of the two.
+ */
+export function clampTimeout(timeout: number | undefined, cap?: number): number {
   const value = Math.floor(timeout ?? DEFAULT_TIMEOUT);
-  return Math.max(1, Math.min(value, MAX_TIMEOUT));
+  const ceiling = cap !== undefined && cap > 0 ? Math.min(MAX_TIMEOUT, Math.floor(cap)) : MAX_TIMEOUT;
+  return Math.max(1, Math.min(value, ceiling));
 }
 
 /** `setsid` puts the command in its own process group so a timeout can reap children too. */
@@ -169,9 +196,9 @@ function groupLeaderPrefix(): string[] {
  */
 export async function execArgv(
   argv: string[],
-  options: { cwd: string; timeout?: number; cwdLabel?: string },
+  options: { cwd: string; timeout?: number; cwdLabel?: string; cap?: number },
 ): Promise<RunResult> {
-  const timeoutMs = clampTimeout(options.timeout) * 1000;
+  const timeoutMs = clampTimeout(options.timeout, options.cap) * 1000;
   const dir = mkdtempSync(path.join(tmpdir(), "mini-swe-mcp-"));
   const outFile = path.join(dir, "out");
   const fd = openSync(outFile, "w");
@@ -240,7 +267,7 @@ export async function execArgv(
  */
 export async function runCommand(
   command: string,
-  options: { cwd?: string; timeout?: number } = {},
+  options: { cwd?: string; timeout?: number; cap?: number } = {},
 ): Promise<RunResult> {
   const argv = tokenize(command);
   validateArgv(argv);
@@ -250,13 +277,16 @@ export async function runCommand(
     throw new ToolError("NOT_A_DIRECTORY", `cwd is not a directory: ${options.cwd ?? "."}`);
   }
 
-  return execArgv(argv, { cwd, timeout: options.timeout, cwdLabel: relative(cwd) });
+  return execArgv(argv, { cwd, timeout: options.timeout, cwdLabel: relative(cwd), cap: options.cap });
 }
 
 export function formatRun(result: RunResult): string {
   const header =
     `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
-    (result.timedOut ? " note=timed out; process group killed" : "");
+    (result.timedOut
+      ? " note=timed out, process group killed. Raise it with run(..., {timeout}) plus the code " +
+        "tool's timeout, or set MINI_SWE_MCP_TIMEOUT"
+      : "");
   const body = result.output.trim() ? clip(result.output.replace(/\n+$/, "")) : "(no output)";
   return `${header}\n${body}`;
 }

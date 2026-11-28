@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.5
+bunx github:pradigunara/mini-swe-mcp#v0.3.6
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.5` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.3.6` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.5"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.6"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "mini-swe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.5"],
+      "args": ["github:pradigunara/mini-swe-mcp#v0.3.6"],
       "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -137,6 +137,40 @@ into a network endpoint, which is a different threat model.
 ```js
 return (await run("ls -la")).output;
 ```
+
+### Timeouts, and how to run a slow test suite
+
+There are two timeouts, and the inner one can never outlive the outer:
+
+| Layer | Default | Ceiling | Set by |
+| --- | --- | --- | --- |
+| `code` call, the outer envelope | 120s | 600s | `MINI_SWE_MCP_TIMEOUT` / `MINI_SWE_MCP_MAX_TIMEOUT` |
+| One `run` command, the inner | 120s | 600s | the same, or `run(cmd, {timeout})` |
+
+They share a default and a ceiling on purpose. When they did not, a `run` that asked for 300s was
+still killed by a `code` call capped at 60s, with no hint why.
+
+A `run` is clamped to the time left in the call, so raising only one layer does nothing. For a test
+suite that takes minutes, raise both, or set the environment variable once in the client config:
+
+```js
+// per call
+return await run("bun run test", { timeout: 600 });
+// code({ timeout: 600, code: '...' })  <- the outer call needs the larger budget too
+```
+
+```json
+"env": {
+  "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project",
+  "MINI_SWE_MCP_TIMEOUT": "600",
+  "MINI_SWE_MCP_MAX_TIMEOUT": "900"
+}
+```
+
+A timed-out `run` returns normally with `timedOut: true` and exit code 137, so you can branch on it.
+The command's process group is killed, so a backgrounded child is not left behind. When the outer
+`code` budget is exhausted instead, the result is a `TIMEOUT` error naming the setting to raise.
+
 
 A trivial command costs one line. These are rejected, with an error that names the operator:
 
@@ -497,5 +531,8 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.3.5` dropped TOON: structured results are compact JSON only, a uniform array of flat objects is
   compacted to `{"fields":[...],"rows":[[...]]}`, and a lifted reference is written `$ref::@@1` in the
   body so it cannot be mistaken for data. Pin `v0.3.5` or later.
+- `v0.3.6` made timeouts configurable (`MINI_SWE_MCP_TIMEOUT`, `MINI_SWE_MCP_MAX_TIMEOUT`) and made
+  the `code` and `run` layers agree, so a `run` is no longer silently capped by a smaller `code`
+  budget. Pin `v0.3.6` or later.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

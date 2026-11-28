@@ -57,15 +57,20 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 
 /** Worker scope, typed locally so we do not need the DOM lib. */
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<{ code: string; root: string }>) => void) | null;
+  onmessage: ((event: MessageEvent<{ code: string; root: string; budgetMs?: number }>) => void) | null;
   postMessage: (message: Outbound) => void;
 };
 
-scope.onmessage = async (event: MessageEvent<{ code: string; root: string }>) => {
+scope.onmessage = async (event: MessageEvent<{ code: string; root: string; budgetMs?: number }>) => {
   const code = event.data?.code ?? "";
   // A worker does not see env mutations from the parent, so the root arrives here.
   if (event.data?.root) configureRoot(event.data.root);
-  const api = createApi();
+  // Seconds left in the outer `code` budget, so `run` cannot outlive it.
+  // One second is held back so the command is killed and reported as a run
+  // timeout, rather than racing the worker kill and losing to a generic error.
+  const deadline = Date.now() + (event.data?.budgetMs ?? 0);
+  const remainingSeconds = () => Math.max(1, Math.ceil((deadline - Date.now()) / 1000) - 1);
+  const api = createApi(remainingSeconds);
 
   try {
     // `run` is bound as a bare global as well as tools.run, so a one-liner does
