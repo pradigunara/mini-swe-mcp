@@ -1,47 +1,51 @@
-import { encode } from "@toon-format/toon";
-
-export type ResultFormat = "text" | "json" | "toon";
+export type ResultFormat = "text" | "json";
 
 export type Rendered = {
   text: string;
   format: ResultFormat;
-  /** Length of the encoding that was rejected, for tests and diagnostics. */
-  rejectedLength: number;
-  /** Whether `text` already carries its own `<code_return>` frame. */
+  /** Whether `text` carries its own `<code_return>` frame. */
   framed: boolean;
 };
 
 /**
- * Strings at least this long, containing a newline, are lifted out of the
- * structured encoding and appended as literal text.
+ * Strings at least this long, containing a newline, are lifted out of the JSON
+ * body and appended as literal text.
  *
- * A newline inside a JSON or TOON string is escaped as `\n`, so it costs two
- * characters instead of one and the reader sees `\n` rather than a line break.
- * On a 400-line file that is 400 characters spent on line breaks alone, and the
- * text stops being scannable. Lifting it keeps one character per newline.
+ * JSON escapes a newline as `\n`, so it costs two characters instead of one and
+ * the reader parses `\n` rather than seeing a line break. On a 400-line file that
+ * is 400 characters spent on line breaks alone, and the text stops being
+ * scannable. Lifting it keeps one character per newline.
  */
 const BLOCK_MIN_CHARS = 200;
 
 /**
- * Reference marker. The doubled `@` is deliberate: a single `@1` is ordinary
- * text (an npm scope, a decorator, a diff hunk), so a short string that happened
- * to equal it would be indistinguishable from a reference. `@@1` is rare enough
- * that the two never collide in practice.
+ * Reference marker as it appears inside the JSON body: `$ref::@@1`.
+ *
+ * The `$ref::` prefix is what makes it unmistakable. Inside a JSON string a bare
+ * `@@1` reads as data, so a caller could not tell a reference from a value that
+ * merely looks like one. The doubled `@` then guards the residual case where
+ * real text contains the prefix.
  */
-const BLOCK_REF = /^@@\d+$/;
+const REF_PREFIX = "$ref::";
 
 /**
- * A line or tag inside lifted text that would pass for a block boundary.
+ * A short string that is exactly a reference. It would be indistinguishable from
+ * a real one, so lifting is skipped for that result.
+ */
+const BLOCK_REF = /^\$ref::@@\d+$/;
+
+/**
+ * A tag inside lifted text that would pass for a block boundary.
  *
  * `<ref>` is the delimiter a reader looks for, so text containing it could forge
- * a block start or end. The frame is skipped in that case.
+ * a block start or end. Lifting is skipped in that case.
  */
 const FORGES_REF = /<\/?ref[\s>]/;
 
 /**
- * A closing tag for the outer frame. Neither JSON nor TOON escapes `<`, so a
- * string value containing this would end the frame early. Such a result is
- * returned unframed rather than silently truncated.
+ * A closing tag for the outer frame. JSON does not escape `<`, so a string value
+ * containing this would end the frame early. Such a result is returned unframed
+ * rather than silently truncated.
  */
 const FORGES_FRAME = "</code_return>";
 
@@ -50,8 +54,8 @@ type Block = { id: string; text: string };
 type Lifted = { shaped: unknown; blocks: Block[]; refForge: boolean; frameForge: boolean };
 
 /**
- * Replace liftable strings with a short reference, keeping the encoding
- * single-line so TOON can still choose its tabular form.
+ * Replace liftable strings with a short reference, keeping the JSON body
+ * single-line so a structured result stays on one line per value.
  *
  * Two things make a result unsafe to frame or lift, and both are reported so the
  * caller can fall back instead of emitting an ambiguous or truncated result:
@@ -74,7 +78,8 @@ function liftBlocks(value: unknown): Lifted {
       if (FORGES_REF.test(node)) refForge = true;
       const id = `@@${blocks.length + 1}`;
       blocks.push({ id, text: node });
-      return id;
+      // The body holds the prefixed form; the tag holds the bare id.
+      return `${REF_PREFIX}${id}`;
     }
     if (typeof node !== "object" || node === null) return node;
     if (seen.has(node)) return "[Circular]";
@@ -87,6 +92,80 @@ function liftBlocks(value: unknown): Lifted {
 
   const shaped = walk(value);
   return { shaped, blocks, refForge, frameForge };
+}
+
+/**
+ * Rows below this count do not pay for the header: the `{"fields":[...],"rows":`
+ * wrapper costs more than the repeated keys it removes.
+ */
+const TABULAR_MIN_ROWS = 4;
+
+function isPrimitive(value: unknown): boolean {
+  return value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+/**
+ * Encode a uniform array of flat objects as `{fields, rows}`.
+ *
+ * JSON repeats every key on every row, so a grep result of 100 hits writes
+ * `"file"`, `"line"`, and `"text"` 100 times. Hoisting the keys into one header
+ * and storing rows as arrays removes that repetition while staying valid JSON
+ * that `JSON.parse` reads. This is the saving TOON provided, without a second
+ * format.
+ *
+ * Returns undefined when the array is not uniform enough to be worth it: mixed
+ * key sets, nested values, or simply no size win.
+ */
+function asTable(rows: unknown[]): { fields: string[]; rows: unknown[][] } | undefined {
+  if (rows.length < TABULAR_MIN_ROWS) return undefined;
+  const first = rows[0];
+  if (typeof first !== "object" || first === null || Array.isArray(first)) return undefined;
+
+  const fields = Object.keys(first);
+  // A single column gains nothing: the wrapper costs more than the key saves.
+  if (fields.length < 2) return undefined;
+
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null || Array.isArray(row)) return undefined;
+    const record = row as Record<string, unknown>;
+    const keys = Object.keys(record);
+    // Identical key sets only, so the header describes every row exactly.
+    if (keys.length !== fields.length) return undefined;
+    if (!fields.every((field) => keys.includes(field))) return undefined;
+    if (!fields.every((field) => isPrimitive(record[field]))) return undefined;
+  }
+
+  const table = {
+    fields,
+    rows: rows.map((row) => fields.map((field) => (row as Record<string, unknown>)[field])),
+  };
+  // Measured, not assumed: keep the table only when it is actually shorter.
+  return JSON.stringify(table).length < JSON.stringify(rows).length ? table : undefined;
+}
+
+/**
+ * Replace every qualifying array in the tree with its tabular form.
+ *
+ * `seen` guards cycles. The lifting pass already replaces them on the path it
+ * shapes, but the fallback path renders the original value, which can still be
+ * self-referential. Without this guard a cyclic result throws a stack overflow
+ * instead of being reported.
+ */
+function tabulate(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    const rows = value.map((item) => tabulate(item, seen));
+    return asTable(rows) ?? rows;
+  }
+  if (typeof value === "object" && value !== null) {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) out[key] = tabulate(item, seen);
+    return out;
+  }
+  return value;
 }
 
 /**
@@ -112,8 +191,8 @@ function tagAttributes(meta: FrameMeta, format: string): string {
  * Frame the encoded body and append the lifted blocks.
  *
  * The tags are explicit so a reader knows where the encoded part ends and where
- * each block ends. That is the whole reason for the frame: it is what a bare
- * `--- @@1 ---` line cannot express.
+ * each block ends. A bare delimiter line cannot express the end of a block,
+ * because file content can contain that line verbatim.
  */
 function frame(meta: FrameMeta, format: string, body: string, blocks: Block[]): string {
   const framed = `<code_return ${tagAttributes(meta, format)}>\n${body}\n</code_return>`;
@@ -143,24 +222,20 @@ function safeJson(value: unknown): string {
 }
 
 /**
- * Render a tool result as compactly as possible.
+ * Render a tool result.
  *
- * TOON wins on uniform arrays of flat objects (a list of grep hits, a list of
- * files) because it hoists the keys into one header. It loses on irregular or
- * deeply nested data, where its indentation costs more than JSON's braces. So
- * both encodings are produced and the shorter one wins; on a tie, JSON is kept
- * because it is the format every model reads without thinking.
- *
- * Pretty-printed JSON is never used. It is the most expensive option and the
- * indentation buys a model nothing.
+ * Structured results are compact JSON, always. There is no alternative encoding
+ * to choose between, so the output shape is predictable: one frame, one format.
+ * Pretty-printed JSON is never used, because the indentation buys a model
+ * nothing and costs a character per level per line.
  */
 export function renderResult(value: unknown, meta: FrameMeta = {}): Rendered {
   const textResult = (text: string): Rendered =>
-    // A value that would close the frame early is returned bare, since neither
-    // JSON nor TOON escapes `<`. Everything else is framed, always.
+    // A value that would close the frame early is returned bare, since JSON does
+    // not escape `<`. Everything else is framed, always.
     text.includes(FORGES_FRAME)
-      ? { text, format: "text", rejectedLength: 0, framed: false }
-      : { text: frame(meta, "text", text, []), format: "text", rejectedLength: 0, framed: true };
+      ? { text, format: "text", framed: false }
+      : { text: frame(meta, "text", text, []), format: "text", framed: true };
 
   if (typeof value === "string") return textResult(value);
   if (value === undefined || value === null) return textResult("null");
@@ -171,28 +246,13 @@ export function renderResult(value: unknown, meta: FrameMeta = {}): Rendered {
   // confused with literal text.
   const target = refForge ? value : shaped;
   const kept = refForge ? [] : blocks;
-  const json = safeJson(target);
-
-  let toon: string | undefined;
-  try {
-    toon = encode(target);
-  } catch {
-    // A value TOON cannot represent still renders as JSON.
-  }
-
-  if (toon !== undefined && toon.length < json.length) {
-    return {
-      text: frameForge ? toon : frame(meta, "toon", toon, kept),
-      format: "toon",
-      rejectedLength: json.length,
-      framed: !frameForge,
-    };
-  }
+  // Tabulate after lifting, so a lifted cell is just the short `$ref::@@1`
+  // string and the table stays one line per row.
+  const json = safeJson(tabulate(target));
 
   return {
     text: frameForge ? json : frame(meta, "json", json, kept),
     format: "json",
-    rejectedLength: toon?.length ?? 0,
     framed: !frameForge,
   };
 }

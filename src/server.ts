@@ -136,10 +136,12 @@ export function createServer(): McpServer {
         "globbing, grep, and single commands. Loops, conditionals, and composition all work. " +
         "Tool failures throw errors with a `code`, so you can catch and branch. Return a value " +
         "to get it back. Every result comes back in one frame: " +
-        '<code_return ok="true" ms="16" format="toon">...</code_return>, where format is toon, ' +
-        "json, or text. Text of 200+ characters with newlines is moved out: the field holds a " +
-        '`@@1`-style reference and a `<ref id="@@1">` block follows the frame. `console.log` ' +
-        "output is captured.\n\n" +
+        '<code_return ok="true" ms="16" format="json">...</code_return>, where format is json ' +
+        "for structured data or text for a string. A uniform array of flat objects is written as " +
+        '{"fields":["a","b"],"rows":[[1,2],[3,4]]} to avoid repeating the keys on every row; ' +
+        "each row is in `fields` order. Text of 200+ characters with newlines is moved out: the " +
+        'field holds a `$ref::@@1` reference and a `<ref id="@@1">` block follows the frame. ' +
+        "`console.log` output is captured.\n\n" +
         API_DOC,
       inputSchema: z.object({
         code: z

@@ -69,7 +69,7 @@ await call("code", {
 });
 await call("code", { code: `try { tools.readFile("../../etc/passwd"); } catch (e) { return e.code; }` });
 
-// Tabular results should come back as TOON, declared on the frame's tag.
+// Structured results come back as compact JSON, declared on the frame's tag.
 const tabular = await call("code", {
   code: `return [
   { file: "src/a.ts", line: 1, text: "alpha" },
@@ -78,7 +78,8 @@ const tabular = await call("code", {
 ];`,
 });
 console.log(`\n[frames every result] ${tabular.includes("<code_return ") ? "yes" : "NO"}`);
-console.log(`[declares toon on the tag] ${tabular.includes('format="toon"') ? "yes" : "NO"}`);
+console.log(`[declares json on the tag] ${tabular.includes('format="json"') ? "yes" : "NO"}`);
+console.log(`[emits compact json] ${tabular.includes('[{"file":"src/a.ts"') ? "yes" : "NO"}`);
 console.log(`[carries ok on the tag] ${/^<code_return ok="true" ms="\d+"/.test(tabular.trim()) ? "yes" : "NO"}`);
 
 // A large result lifts multi-line text into a <ref> block.
@@ -92,7 +93,7 @@ console.log(`[does not escape newlines] ${framed.includes("\\n") ? "NO" : "yes"}
 
 // Skills come from the real directory, which exists on this machine.
 const listed = await call("skill", { action: "list" });
-console.log(`\n[skill list toon] ${listed.includes("description") ? "yes" : "NO"}`);
+console.log(`\n[skill list json] ${listed.includes('"description"') ? "yes" : "NO"}`);
 await call("skill", { action: "list", includeHidden: true });
 await call("skill", { action: "load", name: "exa-axi" });
 await call("skill", { action: "file", name: "exa-axi", path: "SKILL.md" });

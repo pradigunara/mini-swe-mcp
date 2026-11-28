@@ -184,13 +184,32 @@ return results;
 
 ### Output encoding
 
-Results from `code` are encoded to cost as few tokens as possible. Two encodings are produced and the
-shorter one wins; the block is labelled `result toon`, `result json`, or plain `result` for a string.
+Structured results from `code` are **compact JSON**, inside one frame. There is no second encoding to
+choose between, so the output shape is predictable.
 
 Pretty-printed JSON is never used. It is the most expensive option and the indentation buys a model
-nothing, so dropping it alone accounts for much of the saving.
+nothing, so dropping it alone accounts for much of the saving. A scalar result is not encoded at all:
+a string comes back verbatim inside the frame, labelled `format="text"`.
 
-TOON (`@toon-format/toon`) hoists object keys into a single header, which pays off on uniform arrays:
+JSON repeats every key on every row, so a grep result of 100 hits writes `"file"`, `"line"`, and
+`"text"` 100 times. A uniform array of flat objects is therefore written as a header plus rows:
+
+```js
+// returned
+[{ file: "src/a.ts", line: 1, text: "alpha" }, { file: "src/b.ts", line: 2, text: "beta" }, ...]
+// encoded
+{"fields":["file","line","text"],"rows":[["src/a.ts",1,"alpha"],["src/b.ts",2,"beta"],...]}
+```
+
+Each row is in `fields` order, and the shape is still valid JSON, so `JSON.parse` reads it. To get the
+original array back, zip `fields` with each row. This is the saving TOON provided, without a second
+format.
+
+The compaction is applied only when it actually helps. An array needs at least four rows, at least
+two fields, identical key sets on every row, and primitive values only. It is also kept only when the
+encoded table is shorter than the plain array, which is measured per array rather than assumed.
+
+Earlier versions chose between TOON and compact JSON per result, keeping whichever was shorter:
 
 ```
 [3]{file,line,text}:
@@ -199,25 +218,10 @@ TOON (`@toon-format/toon`) hoists object keys into a single header, which pays o
   src/c.ts,3,gamma
 ```
 
-Measured on this repository, comparing v0.2.1 output to the current encoding:
-
-| Result | Items | Before | After | Encoding | Saved |
-| --- | --- | --- | --- | --- | --- |
-| `grep("export ", {path:"src"})` | 40 | 4787 | 2902 | toon | 39% |
-| `grep("const ", {path:"src"})` | 105 | 12766 | 7831 | toon | 39% |
-| `glob("**/*.ts")` | 15 | 301 | 229 | toon | 24% |
-| `listDir(".")` | — | 921 | 537 | json | 42% |
-| **total** | | **18775** | **11499** | | **39%** |
-
-TOON is not a blanket win, which is why the choice is measured rather than assumed. On irregular or
-deeply nested data it is *larger* than compact JSON, because its indentation costs more than braces:
-
-```js
-return { a: { b: { c: [1, 2, { d: 3 }] } }, e: null };
-// compact json: 40 chars   toon: 58 chars   -> json chosen
-```
-
-Scalars are returned untouched: a string result is not wrapped or encoded.
+That saved up to 39% on a large `grep`, but it cost a second format a client had to know about, and it
+lost on irregular data anyway. Removing it and compacting uniform arrays instead recovers most of the
+saving: measured on this repository, the four sample queries below went from 105% larger than TOON
+with plain JSON to 69% larger, while every result stays `JSON.parse`-able.
 
 ### Every result is framed in XML
 
@@ -225,44 +229,46 @@ A `code` result is always one `<code_return>` element, whatever it returns. The 
 the call metadata and the encoding, so the result needs no header line of its own:
 
 ```
-<code_return ok="true" ms="16" format="toon">
-[2]{path,startLine,content,totalLines}:
-  lucia/commands/general/help-data.ts,1,@@1,383
-  lucia/types/storage/profile.ts,1,@@2,206
+<code_return ok="true" ms="16" format="json">
+{"fields":["path","startLine","content","totalLines"],"rows":[["lucia/commands/general/help-data.ts",1,"$ref::@@1",383],["lucia/types/storage/profile.ts",1,"$ref::@@2",206]]}
 </code_return>
+
 <ref id="@@1">
+
 1	// Admin commands intentionally have no category here: they live behind
 2	// /adminhelp (commands/admin/adminhelp.ts)
 </ref>
 ```
 
-`format` is `toon`, `json`, or `text`. `timed_out="true"` appears when the run was killed. Failures
-use the same frame, with the error message as the body.
+`format` is `json` for structured data or `text` for a string. `timed_out="true"` appears when the run
+was killed. Failures use the same frame, with the error message as the body.
 
 The frame is not decoration. A bare `--- @@1 ---` line cannot say where a block *ends*, and file
 content can contain that line verbatim. Reading this project's own README forged a delimiter, so a
 reader saw two blocks where only one existed. An explicit closing tag fixes it.
 
-A newline inside a JSON or TOON string is escaped as `\n`. That costs two characters instead of one
-and makes the reader parse `\n` instead of seeing a line break. So any string of 200 characters or
-more that contains a newline is replaced with a reference and appended as a `<ref>` block.
+A newline inside a JSON string is escaped as `\n`. That costs two characters instead of one and makes
+the reader parse `\n` instead of seeing a line break. So any string of 200 characters or more that
+contains a newline is replaced with a reference and appended as a `<ref>` block.
 
 Measured on a 120-line read of a real file: 5,839 characters became 4,921, a 15.7% saving. Most of it
 came from the line numbering rather than the escaping.
 
-The marker is doubled on purpose. A single `@1` is ordinary text, so a short string value that
-happened to equal it would be indistinguishable from a reference.
+**The reference is written `$ref::@@1` inside the JSON body**, while the tag holds the bare id
+(`<ref id="@@1">`). The prefix is what makes it unmistakable: inside a JSON string a bare `@@1` reads
+as data, so a caller could not tell a reference from a value that merely looks like one. The doubled
+`@` then covers the residual case where real text contains the prefix.
 
 Two cases fall back rather than risk an ambiguous result:
 
 | If the result contains | Then |
 | --- | --- |
-| A literal `@@N` string | Lifting is skipped; the escaped encoding is used. |
+| A literal `$ref::@@N` string | Lifting is skipped; the escaped encoding is used. |
 | `<ref>` in the text | Lifting is skipped, so a block cannot be forged. |
 
-One case cannot be framed at all: a value containing `</code_return>`, because neither JSON nor TOON
-escapes `<`. That result is returned bare rather than silently truncated, which is the one exception
-to the always-framed rule.
+One case cannot be framed at all: a value containing `</code_return>`, because JSON does not escape
+`<`. That result is returned bare rather than silently truncated, which is the one exception to the
+always-framed rule.
 
 Two related decisions:
 
@@ -272,9 +278,6 @@ Two related decisions:
 - **ANSI colour is stripped from command output.** A model cannot use colour, so an SGR sequence is
   pure noise: five characters per coloured token. Non-TTY output usually has none, but a tool that
   honours `--color=always` does. On a coloured compiler log this removed 35% of the bytes.
-
-`run` output benefits less from lifting than a file read does, because TOON already encoded it
-efficiently: the gain there is readability, not size.
 
 ## Skills
 
@@ -465,7 +468,7 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
 | `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
-| `src/serialize.ts` | Picks TOON or compact JSON per result, whichever is shorter, and lifts multi-line text into literal blocks. |
+| `src/serialize.ts` | Compact JSON in a `<code_return>` frame, uniform arrays compacted to `{fields, rows}`, multi-line text lifted into `<ref>` blocks. |
 | `src/skills.ts` | Skill discovery, frontmatter parsing, contained reads, script execution. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
@@ -475,6 +478,9 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.1.0` is the original Python implementation (`uv tool install git+...`), kept as a tag for
   reference. It exposed 7 tools and executed bash through a shell with a regex denylist.
 - `v0.2.2` added per-result encoding selection (TOON or compact JSON).
+- `v0.3.5` dropped TOON: structured results are compact JSON only, a uniform array of flat objects is
+  compacted to `{"fields":[...],"rows":[[...]]}`, and a lifted reference is written `$ref::@@1` in the
+  body so it cannot be mistaken for data. Pin `v0.3.5` or later.
 - `v0.2.3` removed the top-level `run` tool. Its schema cost ~195 tokens in `tools/list` on every
   request to save ~5 output tokens per command, so `code` is now the only tool. `run()` remains
   available as a bare global inside the sandbox.
