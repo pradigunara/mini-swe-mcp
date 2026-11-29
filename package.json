@@ -1,6 +1,6 @@
 {
   "name": "tinyswe-mcp",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "MCP server exposing a sandboxed shell, file tools, and skills to external agents",
   "type": "module",
   "bin": {
@@ -16,7 +16,7 @@
   "scripts": {
     "start": "bun run src/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun run tests/unit.ts && bun run tests/serialize.ts && bun run tests/skills.ts && bun run tests/root.ts && bun run tests/smoke.ts"
+    "test": "bun run tests/unit.ts && bun run tests/serialize.ts && bun run tests/skills.ts && bun run tests/root.ts && bun run tests/events.ts && bun run tests/smoke.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",

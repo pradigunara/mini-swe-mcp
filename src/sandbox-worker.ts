@@ -6,6 +6,7 @@
  * boundary. Code here has the same filesystem and process access as `run`.
  */
 import { createApi } from "./api.ts";
+import { configureEvents } from "./events.ts";
 import { configureRoot } from "./workspace.ts";
 
 const MAX_LOG_CHARS = 20_000;
@@ -55,16 +56,21 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
   ...args: string[]
 ) => (...values: unknown[]) => Promise<unknown>;
 
+type Inbound = { code: string; root: string; budgetMs?: number; eventLog?: string };
+
 /** Worker scope, typed locally so we do not need the DOM lib. */
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<{ code: string; root: string; budgetMs?: number }>) => void) | null;
+  onmessage: ((event: MessageEvent<Inbound>) => void) | null;
   postMessage: (message: Outbound) => void;
 };
 
-scope.onmessage = async (event: MessageEvent<{ code: string; root: string; budgetMs?: number }>) => {
+scope.onmessage = async (event: MessageEvent<Inbound>) => {
   const code = event.data?.code ?? "";
   // A worker does not see env mutations from the parent, so the root arrives here.
   if (event.data?.root) configureRoot(event.data.root);
+  // Same reason for the event log: it is passed explicitly rather than read from
+  // the environment, so the worker cannot disagree with the parent about it.
+  configureEvents(event.data?.eventLog);
   // Seconds left in the outer `code` budget, so `run` cannot outlive it.
   // One second is held back so the command is killed and reported as a run
   // timeout, rather than racing the worker kill and losing to a generic error.

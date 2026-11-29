@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/tinyswe-mcp#v0.4.0
+bunx github:pradigunara/tinyswe-mcp#v0.5.0
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.4.0` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.5.0` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/tinyswe-mcp#v0.4.0"],
+      "args": ["github:pradigunara/tinyswe-mcp#v0.5.0"],
       "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/tinyswe-mcp#v0.4.0"],
+      "args": ["github:pradigunara/tinyswe-mcp#v0.5.0"],
       "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -140,23 +140,49 @@ return (await run("ls -la")).output;
 
 ### Narration
 
-The server tells the model to write one line of plain text before each tool call, and to summarise
-what changed at the end. This exists because of how a tool call is rendered: it appears as a
-collapsed chip, not as prose. On a remote client such as Gemini web, a model that called tools
-silently showed the user an empty answer that then jumped to the finished result, with no visible
-progress in between.
+The server tells the model to narrate as a **Markdown bullet list**: one `- ` bullet before each
+tool call, added to the same list as it works. This exists because of how a tool call is rendered: it
+appears as a collapsed chip, not as prose. On a remote client such as Gemini web, a model that called
+tools silently showed the user an empty answer that then jumped to the finished result.
 
 The rule lives in two places on purpose. The server `instructions` carry it once per session, and
 the `code` tool description repeats it in one sentence because a tool description is resent on every
 request, so it survives a long session where the opening instructions have scrolled far back.
 
-Each line must end with a blank line. Text blocks are concatenated by the client, so a line that
-ends without a newline is glued to the next one: `Reading the changelog.Inspecting the commits`
-rather than two separate updates. Asking for a trailing blank line is what keeps the steps apart.
+A list rather than a sentence is the point. Asking for plain lines, or for a blank line after each,
+did not survive: clients concatenate consecutive text blocks, so the steps arrived as
+`Reading the changelog.Inspecting the commits`. A bullet is a line-oriented structure, so a model
+emits a newline between items as part of writing the list, and each step keeps its own line.
 
 Instructions are advisory. A model can still skip the narration, and a client can still choose not
 to render text that arrives in the same turn as a tool call. If the UI stays quiet, that is the
 client's rendering, not the server.
+
+### Activity events for a viewer
+
+Set `TINYSWE_EVENT_LOG` to a file path and every tool call inside `code` appends one JSON line:
+
+```json
+{"t":"op","tool":"grep","target":"TODO","ms":8,"ok":true,"detail":"25 hits"}
+{"t":"op","tool":"run","target":"bun test","ms":1300,"ok":true,"detail":"exit 0"}
+```
+
+This exists because a `code` call is one MCP request. From outside, a call that read twelve files
+and ran a test suite looks identical to one that returned a constant. The events make the work
+inside visible, which is what lets a supervising UI show what the agent is doing.
+
+Design constraints, each deliberate:
+
+- **Off by default.** No path, no writes, no cost beyond one null check per call.
+- **A file, never stdout or stderr.** This process speaks MCP over stdio; a stray line on either
+  stream would corrupt the protocol. A file also survives a crash, which is when it is most useful.
+- **Best-effort.** An unwritable path disables the sink permanently rather than failing the tool.
+- **One line per call, with a short outcome.** `25 hits`, `+1.2k b`, `exit 0`. A JSON blob per event
+  would be precise and unreadable; the viewer needs a column, not a document.
+- **Targets are capped at 90 characters** so one long path cannot dominate a log line.
+
+The gateway sets this variable when it runs under `tinyswe-remote launch`, which renders the events
+in a live view. Nothing depends on it: without a viewer, the log is simply not written.
 
 ### Timeouts, and how to run a slow test suite
 
@@ -565,5 +591,10 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   repeats it because that description is resent on every request.
 - `v0.4.2` requires a blank line after each narration line. Without it the client concatenated
   consecutive updates into one run-on paragraph, so the steps were visible but unreadable.
+- `v0.5.0` adds an optional activity log: with `TINYSWE_EVENT_LOG` set, every tool call inside `code`
+  appends a compact JSON line with its duration and outcome. This is what lets a supervising UI show
+  the work inside a `code` call, which is otherwise a single opaque MCP request. It also changes the
+  narration rule from "one line with a blank line after it" to a Markdown bullet list, because the
+  blank line did not survive the client's concatenation of text blocks.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

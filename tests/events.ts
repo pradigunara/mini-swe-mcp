@@ -1,0 +1,113 @@
+/**
+ * The event sink is a side channel for a viewer, so these tests check that it
+ * reports every tool, stays silent when unconfigured, and never breaks a call.
+ */
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// The workspace root is resolved once, at module load. Setting it after a static
+// import would leave the tests writing into this repository, which is exactly
+// what happened the first time: a stray a.txt appeared at the repo root. So the
+// environment is set first and the module is imported dynamically afterwards.
+const ROOT = mkdtempSync(join(tmpdir(), "tinyswe-events-"));
+process.env.TINYSWE_MCP_ROOT = ROOT;
+
+const { runCode } = await import("../src/sandbox.ts");
+
+let failures = 0;
+
+function check(label: string, condition: boolean, detail = ""): void {
+  if (condition) {
+    console.log(`  ok   ${label}`);
+  } else {
+    failures++;
+    console.log(`  FAIL ${label}${detail ? `  ${detail}` : ""}`);
+  }
+}
+
+function readEvents(path: string): Array<Record<string, unknown>> {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+// --- 1. Every tool reports itself, with a duration and an outcome ---
+{
+  const log = join(ROOT, "events-1.jsonl");
+  process.env.TINYSWE_EVENT_LOG = log;
+
+  const result = await runCode(`
+    tools.writeFile("a.txt", "alpha\\nbeta\\n");
+    tools.readFile("a.txt");
+    tools.glob("*.txt");
+    tools.grep("alpha", { path: "." });
+    tools.listDir(".");
+    await run("true");
+  `);
+  check("the code call itself succeeded", result.ok, JSON.stringify(result.error ?? {}));
+
+  // Guard the mistake this test made once: writing into the checkout instead of
+  // the temporary root would pass every other check here while polluting the repo.
+  const written = readFileSync(join(ROOT, "a.txt"), "utf8");
+  check("tools wrote inside the temporary root", written.includes("alpha"));
+
+  const events = readEvents(log);
+  const tools = events.map((event) => event.tool as string);
+  for (const expected of ["writeFile", "readFile", "glob", "grep", "listDir", "run"]) {
+    check(`reports ${expected}`, tools.includes(expected), JSON.stringify(tools));
+  }
+  check(
+    "every event carries ms and ok",
+    events.every((event) => typeof event.ms === "number" && typeof event.ok === "boolean"),
+    JSON.stringify(events[0] ?? {}),
+  );
+  check(
+    "every event carries a short target",
+    events.every((event) => typeof event.target === "string" && (event.target as string).length <= 90),
+  );
+
+  const read = events.find((event) => event.tool === "readFile");
+  check("readFile reports a character count", typeof read?.detail === "string" && read.detail.includes("ch"), String(read?.detail));
+
+  const command = events.find((event) => event.tool === "run");
+  check("run reports an exit code", command?.detail === "exit 0", String(command?.detail));
+}
+
+// --- 2. A failing tool is reported as a failure, and still throws to the caller ---
+{
+  const log = join(ROOT, "events-2.jsonl");
+  process.env.TINYSWE_EVENT_LOG = log;
+
+  const result = await runCode(`
+    try { tools.readFile("missing.txt"); } catch (e) { return e.code; }
+  `);
+  check("the sandbox caught the error", result.ok && result.result === "NOT_FOUND", String(result.result));
+
+  const failed = readEvents(log).find((event) => event.tool === "readFile");
+  check("the failure is reported", failed?.ok === false, JSON.stringify(failed));
+  check("the failure names its code", failed?.detail === "NOT_FOUND", String(failed?.detail));
+}
+
+// --- 3. Unconfigured means silent, not broken ---
+{
+  delete process.env.TINYSWE_EVENT_LOG;
+  const result = await runCode(`return tools.listDir(".").entries.length;`);
+  check("tools still work with no sink", result.ok, JSON.stringify(result.error ?? {}));
+}
+
+// --- 4. An unwritable path disables the sink instead of failing the call ---
+{
+  process.env.TINYSWE_EVENT_LOG = join(ROOT, "no-such-directory", "events.jsonl");
+  const result = await runCode(`return tools.listDir(".").entries.length;`);
+  check("an unwritable sink does not break the tool", result.ok, JSON.stringify(result.error ?? {}));
+}
+
+rmSync(ROOT, { recursive: true, force: true });
+
+if (failures) {
+  console.log(`\n${failures} EVENT CHECK(S) FAILED`);
+  process.exit(1);
+}
+console.log("\nEVENT TESTS PASSED");

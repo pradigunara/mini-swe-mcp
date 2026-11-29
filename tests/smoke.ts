@@ -48,10 +48,10 @@ if (!instructions.includes("small-prs")) {
 if (!instructions.includes("Speak before you act")) {
   throw new Error("instructions lost the narration rule");
 }
-// Without a trailing blank line the client joins consecutive updates into one
-// run-on paragraph, which is exactly what the rule exists to prevent.
-if (!instructions.includes("End that line with a blank line")) {
-  throw new Error("instructions lost the blank-line separator rule");
+// A bullet list is what keeps steps on separate lines. Asking for plain
+// sentences was not enough: consecutive blocks were joined into one paragraph.
+if (!instructions.includes("Markdown bullet list")) {
+  throw new Error("instructions lost the bullet-list narration rule");
 }
 console.log(`[instructions list skills] yes`);
 

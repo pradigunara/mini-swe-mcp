@@ -79,8 +79,14 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
     };
 
     // The budget lets `run` clamp to the time actually left, so an inner timeout
-    // can never be larger than the outer one.
-    worker.postMessage({ code, root: workspaceRoot(), budgetMs: timeoutMs });
+    // can never be larger than the outer one. The event log is passed the same
+    // way, since a worker does not observe the parent's environment.
+    worker.postMessage({
+      code,
+      root: workspaceRoot(),
+      budgetMs: timeoutMs,
+      eventLog: process.env.TINYSWE_EVENT_LOG,
+    });
   });
 }
 

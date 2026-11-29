@@ -52,11 +52,12 @@ function buildInstructions(): string {
   const base =
     "This server exposes `skill` for reusable instruction sets and `code` for running JavaScript " +
     "with shell and file tools in scope. Prefer `code` for anything multi-step.\n\n" +
-    "Speak before you act. Write one short line of plain text before each tool call saying what " +
-    "you are about to do and why. **End that line with a blank line**, so consecutive updates do " +
-    "not run together into one paragraph. Tool calls appear as collapsed chips, so a silent run " +
-    "of them shows the user nothing until the answer appears. When the work is done, summarise " +
-    "what changed and how it was verified, again with a blank line after each point.";
+    "Speak before you act. Narrate with a Markdown bullet list: write one bullet, starting with " +
+    '"- ", before each tool call, saying what you are about to do and why. Keep adding to the ' +
+    "same list as you work, one bullet per step, so the user can follow along. A bullet list " +
+    "gives each step its own line, which plain sentences do not. Tool calls appear as collapsed " +
+    "chips, so a silent run of them shows the user nothing until the answer appears. When the " +
+    "work is done, summarise what changed and how it was verified, again as a bullet list.";
 
   let skills: ReturnType<typeof listSkills>;
   try {
@@ -154,9 +155,9 @@ export function createServer(): McpServer {
         'field holds a `$ref::@@1` reference and a `<ref id="@@1">` block follows the frame. ' +
         "`console.log` output is captured.\n\n" +
         API_DOC +
-        "\n\nWrite one line of plain text before each call saying what you are about to do, and end " +
-        "it with a blank line so updates do not run together. The call itself is shown as a chip, " +
-        "so unspoken work is invisible to the user.",
+        "\n\nNarrate as a Markdown bullet list: one \"- \" bullet before each call saying what you " +
+        "are about to do. A bullet list gives each step its own line, so updates stay readable. " +
+        "The call itself is shown as a chip, so unspoken work is invisible to the user.",
       inputSchema: z.object({
         code: z
           .string()
