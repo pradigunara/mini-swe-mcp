@@ -39,13 +39,23 @@ const SKILL_DESCRIPTION =
  * Putting ~1,400 tokens of skill catalogue in the description would cost that on
  * every turn; here it costs it once.
  *
+ * The narration rule is here for a different reason. A tool call is rendered as
+ * a chip, not as prose, so a client that shows only assistant text renders a
+ * silent sequence of calls as an empty answer that then jumps to the finished
+ * result. The model has to be told to write, because nothing in the tool result
+ * prompts it to.
+ *
  * A missing or unreadable skills directory must not stop the server from
  * starting, so failures degrade to a note.
  */
 function buildInstructions(): string {
   const base =
     "This server exposes `skill` for reusable instruction sets and `code` for running JavaScript " +
-    "with shell and file tools in scope. Prefer `code` for anything multi-step.";
+    "with shell and file tools in scope. Prefer `code` for anything multi-step.\n\n" +
+    "Speak before you act. Write one short line of plain text before each tool call saying what " +
+    "you are about to do and why, then make the call. Tool calls appear as collapsed chips, so a " +
+    "silent run of them shows the user nothing until the answer appears. When the work is done, " +
+    "summarise what changed and how it was verified.";
 
   let skills: ReturnType<typeof listSkills>;
   try {
@@ -142,7 +152,9 @@ export function createServer(): McpServer {
         "each row is in `fields` order. Text of 200+ characters with newlines is moved out: the " +
         'field holds a `$ref::@@1` reference and a `<ref id="@@1">` block follows the frame. ' +
         "`console.log` output is captured.\n\n" +
-        API_DOC,
+        API_DOC +
+        "\n\nWrite one line of plain text before each call saying what you are about to do. " +
+        "The call itself is shown as a chip, so unspoken work is invisible to the user.",
       inputSchema: z.object({
         code: z
           .string()

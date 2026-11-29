@@ -43,6 +43,11 @@ if (!instructions.includes("Available skills")) {
 if (!instructions.includes("small-prs")) {
   throw new Error("instructions are missing a known skill name");
 }
+// The narration rule is behavioural, so a silent removal would only show up as a
+// blank UI on a remote client. Assert it stays.
+if (!instructions.includes("Speak before you act")) {
+  throw new Error("instructions lost the narration rule");
+}
 console.log(`[instructions list skills] yes`);
 
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {

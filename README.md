@@ -138,6 +138,22 @@ into a network endpoint, which is a different threat model.
 return (await run("ls -la")).output;
 ```
 
+### Narration
+
+The server tells the model to write one line of plain text before each tool call, and to summarise
+what changed at the end. This exists because of how a tool call is rendered: it appears as a
+collapsed chip, not as prose. On a remote client such as Gemini web, a model that called tools
+silently showed the user an empty answer that then jumped to the finished result, with no visible
+progress in between.
+
+The rule lives in two places on purpose. The server `instructions` carry it once per session, and
+the `code` tool description repeats it in one sentence because a tool description is resent on every
+request, so it survives a long session where the opening instructions have scrolled far back.
+
+Instructions are advisory. A model can still skip the narration, and a client can still choose not
+to render text that arrives in the same turn as a tool call. If the UI stays quiet, that is the
+client's rendering, not the server.
+
 ### Timeouts, and how to run a slow test suite
 
 There are two timeouts, and the inner one can never outlive the outer:
@@ -539,5 +555,9 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   the repository moved to `github.com/pradigunara/tinyswe-mcp`. The tool names, the `<code_return>`
   wire format, and the `~/.agents/skills` convention are unchanged, so only the launch specifier and
   the environment variables need updating.
+- `v0.4.1` tells the model to narrate. A tool call renders as a collapsed chip, so on a remote client
+  a run of silent calls looked like an empty answer that jumped straight to the result. The server
+  instructions now require one line of plain text before each call, and the `code` description
+  repeats it because that description is resent on every request.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
