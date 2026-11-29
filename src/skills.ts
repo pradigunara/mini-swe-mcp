@@ -13,12 +13,12 @@ const MAX_DESCRIPTION = 400;
  * instruction sets, often a dotfiles symlink, not part of the project.
  */
 export function skillsRoot(): string {
-  const configured = process.env.MINI_SWE_MCP_SKILLS?.trim();
+  const configured = process.env.TINYSWE_MCP_SKILLS?.trim();
   const candidate = configured ? path.resolve(configured) : path.join(homedir(), ".agents", "skills");
   if (!existsSync(candidate)) {
     throw new ToolError(
       "NOT_FOUND",
-      `skills directory not found: ${candidate}. Set MINI_SWE_MCP_SKILLS to override.`,
+      `skills directory not found: ${candidate}. Set TINYSWE_MCP_SKILLS to override.`,
     );
   }
   return realpathSync(candidate);
@@ -214,7 +214,7 @@ export function listSkills(options: { includeHidden?: boolean } = {}): SkillMeta
   }
 
   if (skipped.length) {
-    console.error(`mini-swe-mcp: skipped unreadable or invalid skills: ${skipped.join(", ")}`);
+    console.error(`tinyswe-mcp: skipped unreadable or invalid skills: ${skipped.join(", ")}`);
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

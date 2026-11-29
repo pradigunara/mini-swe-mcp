@@ -8,8 +8,8 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-const FIXTURE = "/tmp/mini-swe-skills-fixture";
-process.env.MINI_SWE_MCP_SKILLS = FIXTURE;
+const FIXTURE = "/tmp/tinyswe-skills-fixture";
+process.env.TINYSWE_MCP_SKILLS = FIXTURE;
 
 rmSync(FIXTURE, { recursive: true, force: true });
 
@@ -67,8 +67,8 @@ writeFileSync(path.join(FIXTURE, "has space", "SKILL.md"), "---\nname: spaced\nd
 
 // A skill whose SKILL.md is a symlink out of the directory.
 mkdirSync(path.join(FIXTURE, "leaky"), { recursive: true });
-writeFileSync("/tmp/mini-swe-skills-secret.txt", "TOPSECRET\n");
-symlinkSync("/tmp/mini-swe-skills-secret.txt", path.join(FIXTURE, "leaky", "SKILL.md"));
+writeFileSync("/tmp/tinyswe-skills-secret.txt", "TOPSECRET\n");
+symlinkSync("/tmp/tinyswe-skills-secret.txt", path.join(FIXTURE, "leaky", "SKILL.md"));
 
 // A script that is a symlink out of scripts/.
 mkdirSync(path.join(FIXTURE, "withfiles", "scripts"), { recursive: true });
@@ -235,7 +235,7 @@ await expectThrow(
 console.log("\n== real skills directory ==");
 const realDir = path.join(homedir(), ".agents", "skills");
 try {
-  process.env.MINI_SWE_MCP_SKILLS = realDir;
+  process.env.TINYSWE_MCP_SKILLS = realDir;
   const real = listSkills({ includeHidden: true });
   check(`found skills in ${realDir}`, real.length > 0, `${real.length} found`);
   if (real.length) {

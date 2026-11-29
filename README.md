@@ -1,4 +1,4 @@
-# mini-swe-mcp
+# tinyswe-mcp
 
 An MCP server that gives an **external** agent a sandboxed shell, file tools, and skills on this machine.
 
@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/mini-swe-mcp#v0.3.6
+bunx github:pradigunara/tinyswe-mcp#v0.4.0
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.3.6` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.4.0` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -59,10 +59,10 @@ way to move forward, which is another reason to pin.
 To upgrade, change the tag or SHA to the new release. List tags:
 
 ```bash
-git ls-remote --tags https://github.com/pradigunara/mini-swe-mcp
+git ls-remote --tags https://github.com/pradigunara/tinyswe-mcp
 ```
 
-The server prints `mini-swe-mcp v<version> (from <root source>)` on startup, so a stale cache is
+The server prints `tinyswe-mcp v<version> (from <root source>)` on startup, so a stale cache is
 visible rather than silent.
 
 `bunx` runs the TypeScript entry point directly, so there is no build step and no compiled artifact.
@@ -75,7 +75,7 @@ Nothing is published to npm; `github:` is the distribution channel.
 The root decides which paths are reachable, so it matters more than any other setting. It is
 resolved in this order:
 
-1. **`MINI_SWE_MCP_ROOT`**, if set. Always wins, and is never second-guessed.
+1. **`TINYSWE_MCP_ROOT`**, if set. Always wins, and is never second-guessed.
 2. **The nearest real git root above the current directory**, if the server was started inside a
    repository. A `.git` directory without a `HEAD` does not count, so a stray empty `.git` in a temp
    directory cannot silently widen the workspace.
@@ -85,7 +85,7 @@ MCP clients and proxies choose the server's cwd, not you, so step 3 is a fallbac
 design. If the server would end up using `/` or your home directory, it **refuses to start**, because
 "paths cannot escape the root" is meaningless when the root is everything. Set the variable instead.
 
-For the same reason, `MINI_SWE_MCP_ROOT` is the recommended way to configure this. The protocol-native
+For the same reason, `TINYSWE_MCP_ROOT` is the recommended way to configure this. The protocol-native
 alternative, MCP `roots`, is deprecated as of protocol version `2026-07-28` (SEP-2577) and is not
 forwarded by simple stdio proxies, so configuration is the documented replacement.
 
@@ -94,10 +94,10 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
 ```json
 {
   "mcpServers": {
-    "mini-swe": {
+    "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.6"],
-      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
+      "args": ["github:pradigunara/tinyswe-mcp#v0.4.0"],
+      "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
 }
@@ -114,10 +114,10 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
 ```json
 {
   "mcpServers": {
-    "mini-swe": {
+    "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/mini-swe-mcp#v0.3.6"],
-      "env": { "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
+      "args": ["github:pradigunara/tinyswe-mcp#v0.4.0"],
+      "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
 }
@@ -144,7 +144,7 @@ There are two timeouts, and the inner one can never outlive the outer:
 
 | Layer | Default | Ceiling | Set by |
 | --- | --- | --- | --- |
-| `code` call, the outer envelope | 120s | 600s | `MINI_SWE_MCP_TIMEOUT` / `MINI_SWE_MCP_MAX_TIMEOUT` |
+| `code` call, the outer envelope | 120s | 600s | `TINYSWE_MCP_TIMEOUT` / `TINYSWE_MCP_MAX_TIMEOUT` |
 | One `run` command, the inner | 120s | 600s | the same, or `run(cmd, {timeout})` |
 
 They share a default and a ceiling on purpose. When they did not, a `run` that asked for 300s was
@@ -161,9 +161,9 @@ return await run("bun run test", { timeout: 600 });
 
 ```json
 "env": {
-  "MINI_SWE_MCP_ROOT": "/home/adiguna/projects/my-project",
-  "MINI_SWE_MCP_TIMEOUT": "600",
-  "MINI_SWE_MCP_MAX_TIMEOUT": "900"
+  "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project",
+  "TINYSWE_MCP_TIMEOUT": "600",
+  "TINYSWE_MCP_MAX_TIMEOUT": "900"
 }
 ```
 
@@ -316,7 +316,7 @@ Two related decisions:
 ## Skills
 
 The `skill` tool reads skill directories from `~/.agents/skills` (override with
-`MINI_SWE_MCP_SKILLS`). A skill is a directory containing `SKILL.md` with YAML frontmatter, plus
+`TINYSWE_MCP_SKILLS`). A skill is a directory containing `SKILL.md` with YAML frontmatter, plus
 optional `references/`, `scripts/`, and `assets/`.
 
 ```
@@ -347,7 +347,7 @@ Note the SDK detail that makes this work: `instructions` is the **second** argum
 Passing it inside the server-info object is silently ignored, and the catalogue would never be sent.
 
 ```ts
-new McpServer({ name: "mini-swe-mcp", version: VERSION }, { instructions: buildInstructions() });
+new McpServer({ name: "tinyswe-mcp", version: VERSION }, { instructions: buildInstructions() });
 ```
 
 **The directory name is the identifier.** `list` reports each skill by its directory name, because that
@@ -427,7 +427,7 @@ Read this before pointing it at a directory you care about.
   command string.
 - **Forbidden programs are refused by exact name**: `sudo`, `doas`, `su`, `mkfs`, `fdisk`, `dd of=/dev/...`,
   `shutdown`, and shells/interpreters (`sh`, `bash`, `env`, `xargs`, `find -exec`) that would restore chaining.
-- **Path arguments cannot escape `MINI_SWE_MCP_ROOT`.** `../` traversal and symlinks pointing outside
+- **Path arguments cannot escape `TINYSWE_MCP_ROOT`.** `../` traversal and symlinks pointing outside
   the root are rejected, including through a symlinked parent of a not-yet-existing file.
 - **stdin is closed**, so a command cannot consume the JSON-RPC pipe and corrupt the protocol.
 - **Timeouts kill the process group**, so backgrounded children are not orphaned.
@@ -443,7 +443,7 @@ Read this before pointing it at a directory you care about.
 - **There is no per-call approval.** Every tool executes immediately, equivalent to `mini --yolo`.
 
 For real isolation, run the server inside a container with only the workspace bind-mounted, and point
-`MINI_SWE_MCP_ROOT` at the mount path. That is the only measure here that constrains a determined caller.
+`TINYSWE_MCP_ROOT` at the mount path. That is the only measure here that constrains a determined caller.
 
 ### If you put an SSE proxy in front of it
 
@@ -474,8 +474,8 @@ proxy has no auth of its own, so origin restriction is the only control availabl
 ## Develop
 
 ```bash
-git clone https://github.com/pradigunara/mini-swe-mcp
-cd mini-swe-mcp
+git clone https://github.com/pradigunara/tinyswe-mcp
+cd tinyswe-mcp
 bun install
 bun run src/cli.ts          # run over stdio
 bun run typecheck
@@ -531,8 +531,13 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
 - `v0.3.5` dropped TOON: structured results are compact JSON only, a uniform array of flat objects is
   compacted to `{"fields":[...],"rows":[[...]]}`, and a lifted reference is written `$ref::@@1` in the
   body so it cannot be mistaken for data. Pin `v0.3.5` or later.
-- `v0.3.6` made timeouts configurable (`MINI_SWE_MCP_TIMEOUT`, `MINI_SWE_MCP_MAX_TIMEOUT`) and made
+- `v0.3.6` made timeouts configurable (`TINYSWE_MCP_TIMEOUT`, `TINYSWE_MCP_MAX_TIMEOUT`) and made
   the `code` and `run` layers agree, so a `run` is no longer silently capped by a smaller `code`
   budget. Pin `v0.3.6` or later.
+- `v0.4.0` renamed the project from `mini-swe-mcp` to `tinyswe-mcp`. The package name, binary,
+  server name, and every environment variable changed (`MINI_SWE_MCP_*` became `TINYSWE_MCP_*`), and
+  the repository moved to `github.com/pradigunara/tinyswe-mcp`. The tool names, the `<code_return>`
+  wire format, and the `~/.agents/skills` convention are unchanged, so only the launch specifier and
+  the environment variables need updating.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

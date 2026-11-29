@@ -16,14 +16,14 @@ function envSeconds(name: string, fallback: number): number {
  * Timeout defaults are configurable because a test suite is a normal thing to
  * run through `run`, and a hardcoded 120s would kill it with no way to adjust.
  *
- * `MINI_SWE_MCP_TIMEOUT` is the default for both a `run` command and a whole
+ * `TINYSWE_MCP_TIMEOUT` is the default for both a `run` command and a whole
  * `code` call, so the two layers agree. When they disagreed, a `run` that asked
  * for 300s was still killed by a `code` call capped at 60s.
  */
-export const DEFAULT_TIMEOUT = envSeconds("MINI_SWE_MCP_TIMEOUT", 120);
+export const DEFAULT_TIMEOUT = envSeconds("TINYSWE_MCP_TIMEOUT", 120);
 
 /** A ceiling so a single call cannot hang the server indefinitely. */
-export const MAX_TIMEOUT = Math.max(DEFAULT_TIMEOUT, envSeconds("MINI_SWE_MCP_MAX_TIMEOUT", 600));
+export const MAX_TIMEOUT = Math.max(DEFAULT_TIMEOUT, envSeconds("TINYSWE_MCP_MAX_TIMEOUT", 600));
 
 /**
  * Characters that mean "chain, redirect, expand, or glob". The command string is
@@ -199,7 +199,7 @@ export async function execArgv(
   options: { cwd: string; timeout?: number; cwdLabel?: string; cap?: number },
 ): Promise<RunResult> {
   const timeoutMs = clampTimeout(options.timeout, options.cap) * 1000;
-  const dir = mkdtempSync(path.join(tmpdir(), "mini-swe-mcp-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "tinyswe-mcp-"));
   const outFile = path.join(dir, "out");
   const fd = openSync(outFile, "w");
   const started = Date.now();
@@ -285,7 +285,7 @@ export function formatRun(result: RunResult): string {
     `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
     (result.timedOut
       ? " note=timed out, process group killed. Raise it with run(..., {timeout}) plus the code " +
-        "tool's timeout, or set MINI_SWE_MCP_TIMEOUT"
+        "tool's timeout, or set TINYSWE_MCP_TIMEOUT"
       : "");
   const body = result.output.trim() ? clip(result.output.replace(/\n+$/, "")) : "(no output)";
   return `${header}\n${body}`;

@@ -70,7 +70,7 @@ function buildInstructions(): string {
 
 export function createServer(): McpServer {
   const server = new McpServer(
-    { name: "mini-swe-mcp", version: VERSION },
+    { name: "tinyswe-mcp", version: VERSION },
     { instructions: buildInstructions() },
   );
 
@@ -170,5 +170,5 @@ export async function main(): Promise<void> {
   assertUsableRoot();
   const server = createServer();
   await server.connect(new StdioServerTransport());
-  console.error(`mini-swe-mcp v${VERSION}: workspace root ${workspaceRoot()} (from ${rootSource})`);
+  console.error(`tinyswe-mcp v${VERSION}: workspace root ${workspaceRoot()} (from ${rootSource})`);
 }

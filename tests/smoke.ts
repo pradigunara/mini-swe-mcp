@@ -2,7 +2,7 @@
  * End-to-end smoke test: spawn the server over stdio as a real MCP client.
  *
  *   bun run tests/smoke.ts
- *   SMOKE_COMMAND=mini-swe-mcp bun run tests/smoke.ts   # test an installed binary
+ *   SMOKE_COMMAND=tinyswe-mcp bun run tests/smoke.ts   # test an installed binary
  */
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
@@ -22,7 +22,7 @@ await client.connect(
   new StdioClientTransport({
     command: command!,
     args,
-    env: { ...process.env, MINI_SWE_MCP_ROOT: ROOT } as Record<string, string>,
+    env: { ...process.env, TINYSWE_MCP_ROOT: ROOT } as Record<string, string>,
     stderr: "inherit",
   }),
 );

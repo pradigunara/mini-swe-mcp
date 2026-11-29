@@ -62,9 +62,9 @@ function findGitRoot(start: string): string | null {
  * forward it. Configuration is the documented replacement.
  */
 function resolveInitialRoot(): { root: string; source: string } {
-  const explicit = process.env.MINI_SWE_MCP_ROOT;
+  const explicit = process.env.TINYSWE_MCP_ROOT;
   if (explicit?.trim()) {
-    return { root: path.resolve(explicit), source: "MINI_SWE_MCP_ROOT" };
+    return { root: path.resolve(explicit), source: "TINYSWE_MCP_ROOT" };
   }
 
   const cwd = process.cwd();
@@ -84,18 +84,18 @@ const initial = resolveInitialRoot();
  * identifies a project, then "paths cannot escape the root" is a true statement
  * about a root that contains everything, which is worse than no claim at all.
  *
- * An explicit MINI_SWE_MCP_ROOT is never refused: that is a deliberate choice.
+ * An explicit TINYSWE_MCP_ROOT is never refused: that is a deliberate choice.
  * Only a derived root can be accidentally enormous.
  */
 export function assertUsableRoot(): void {
-  if (initial.source === "MINI_SWE_MCP_ROOT") return;
+  if (initial.source === "TINYSWE_MCP_ROOT") return;
 
   const resolved = realpathSync(initial.root);
   const filesystemRoot = path.parse(resolved).root;
   if (resolved === filesystemRoot || resolved === realpathSync(homedir())) {
     throw new Error(
       `refusing to use ${resolved} as the workspace root (derived from ${initial.source}). ` +
-        "Confinement would allow the entire filesystem. Set MINI_SWE_MCP_ROOT to a specific " +
+        "Confinement would allow the entire filesystem. Set TINYSWE_MCP_ROOT to a specific " +
         "directory, or start the server from inside a project.",
     );
   }

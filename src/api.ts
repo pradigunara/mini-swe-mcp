@@ -59,7 +59,7 @@ variable expansion are rejected. Compose here instead. Use \`cwd\` instead of \`
 
 \`timeout\` is in seconds and is clamped to the time left in the \`code\` call, so a long
 command needs a larger \`code\` timeout as well. Default ${DEFAULT_TIMEOUT}s, ceiling
-${MAX_TIMEOUT}s, both set by MINI_SWE_MCP_TIMEOUT and MINI_SWE_MCP_MAX_TIMEOUT.
+${MAX_TIMEOUT}s, both set by TINYSWE_MCP_TIMEOUT and TINYSWE_MCP_MAX_TIMEOUT.
 
   // a slow test suite: raise both layers
   // code({ timeout: 600, code: 'return await run("bun run test")' })

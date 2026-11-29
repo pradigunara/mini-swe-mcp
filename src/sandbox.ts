@@ -57,7 +57,7 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
           code: "TIMEOUT",
           message:
             `code timed out after ${timeoutMs / 1000}s. Raise it with the code tool's timeout ` +
-            "argument, or set MINI_SWE_MCP_TIMEOUT (and MINI_SWE_MCP_MAX_TIMEOUT if it exceeds the cap)",
+            "argument, or set TINYSWE_MCP_TIMEOUT (and TINYSWE_MCP_MAX_TIMEOUT if it exceeds the cap)",
         },
         timedOut: true,
         ms: Date.now() - started,

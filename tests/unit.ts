@@ -7,7 +7,7 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 const ROOT = "/tmp/mcpws-ts";
-process.env.MINI_SWE_MCP_ROOT = ROOT;
+process.env.TINYSWE_MCP_ROOT = ROOT;
 
 rmSync(ROOT, { recursive: true, force: true });
 mkdirSync(`${ROOT}/sub`, { recursive: true });

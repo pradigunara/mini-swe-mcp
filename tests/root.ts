@@ -42,32 +42,32 @@ writeFileSync(`${base}/repo/.git/HEAD`, "ref: refs/heads/main\n");
 
 console.log("\n== root resolution ==");
 
-const explicit = await reportedRoot(`${base}/plain`, { MINI_SWE_MCP_ROOT: `${base}/plain` });
+const explicit = await reportedRoot(`${base}/plain`, { TINYSWE_MCP_ROOT: `${base}/plain` });
 check(
-  "explicit MINI_SWE_MCP_ROOT wins",
-  explicit.includes(`${base}/plain`) && explicit.includes("from MINI_SWE_MCP_ROOT"),
+  "explicit TINYSWE_MCP_ROOT wins",
+  explicit.includes(`${base}/plain`) && explicit.includes("from TINYSWE_MCP_ROOT"),
   explicit,
 );
 
-const fromGit = await reportedRoot(`${base}/repo/src/deep`, { MINI_SWE_MCP_ROOT: undefined });
+const fromGit = await reportedRoot(`${base}/repo/src/deep`, { TINYSWE_MCP_ROOT: undefined });
 check(
   "falls back to git root above cwd",
   fromGit.includes(`${base}/repo`) && fromGit.includes("git root"),
   fromGit,
 );
 
-const fromCwd = await reportedRoot(`${base}/plain`, { MINI_SWE_MCP_ROOT: undefined });
+const fromCwd = await reportedRoot(`${base}/plain`, { TINYSWE_MCP_ROOT: undefined });
 check("falls back to cwd with no git", fromCwd.includes(`${base}/plain`) && fromCwd.includes("from cwd"), fromCwd);
 
 console.log("\n== refusing a vacuous root ==");
 
-const fromRoot = await reportedRoot("/", { MINI_SWE_MCP_ROOT: undefined });
+const fromRoot = await reportedRoot("/", { TINYSWE_MCP_ROOT: undefined });
 check("refuses filesystem root", fromRoot.includes("refusing to use /"), fromRoot);
 
-const fromHome = await reportedRoot(process.env.HOME ?? "/", { MINI_SWE_MCP_ROOT: undefined });
+const fromHome = await reportedRoot(process.env.HOME ?? "/", { TINYSWE_MCP_ROOT: undefined });
 check("refuses home directory", fromHome.includes("refusing to use"), fromHome);
 
-const explicitRoot = await reportedRoot("/", { MINI_SWE_MCP_ROOT: `${base}/plain` });
+const explicitRoot = await reportedRoot("/", { TINYSWE_MCP_ROOT: `${base}/plain` });
 check("explicit root is still honoured from anywhere", explicitRoot.includes(`${base}/plain`), explicitRoot);
 
 rmSync(base, { recursive: true, force: true });
