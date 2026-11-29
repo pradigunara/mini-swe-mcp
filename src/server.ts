@@ -53,9 +53,10 @@ function buildInstructions(): string {
     "This server exposes `skill` for reusable instruction sets and `code` for running JavaScript " +
     "with shell and file tools in scope. Prefer `code` for anything multi-step.\n\n" +
     "Speak before you act. Write one short line of plain text before each tool call saying what " +
-    "you are about to do and why, then make the call. Tool calls appear as collapsed chips, so a " +
-    "silent run of them shows the user nothing until the answer appears. When the work is done, " +
-    "summarise what changed and how it was verified.";
+    "you are about to do and why. **End that line with a blank line**, so consecutive updates do " +
+    "not run together into one paragraph. Tool calls appear as collapsed chips, so a silent run " +
+    "of them shows the user nothing until the answer appears. When the work is done, summarise " +
+    "what changed and how it was verified, again with a blank line after each point.";
 
   let skills: ReturnType<typeof listSkills>;
   try {
@@ -153,8 +154,9 @@ export function createServer(): McpServer {
         'field holds a `$ref::@@1` reference and a `<ref id="@@1">` block follows the frame. ' +
         "`console.log` output is captured.\n\n" +
         API_DOC +
-        "\n\nWrite one line of plain text before each call saying what you are about to do. " +
-        "The call itself is shown as a chip, so unspoken work is invisible to the user.",
+        "\n\nWrite one line of plain text before each call saying what you are about to do, and end " +
+        "it with a blank line so updates do not run together. The call itself is shown as a chip, " +
+        "so unspoken work is invisible to the user.",
       inputSchema: z.object({
         code: z
           .string()

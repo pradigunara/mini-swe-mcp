@@ -48,6 +48,11 @@ if (!instructions.includes("small-prs")) {
 if (!instructions.includes("Speak before you act")) {
   throw new Error("instructions lost the narration rule");
 }
+// Without a trailing blank line the client joins consecutive updates into one
+// run-on paragraph, which is exactly what the rule exists to prevent.
+if (!instructions.includes("End that line with a blank line")) {
+  throw new Error("instructions lost the blank-line separator rule");
+}
 console.log(`[instructions list skills] yes`);
 
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {

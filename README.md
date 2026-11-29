@@ -150,6 +150,10 @@ The rule lives in two places on purpose. The server `instructions` carry it once
 the `code` tool description repeats it in one sentence because a tool description is resent on every
 request, so it survives a long session where the opening instructions have scrolled far back.
 
+Each line must end with a blank line. Text blocks are concatenated by the client, so a line that
+ends without a newline is glued to the next one: `Reading the changelog.Inspecting the commits`
+rather than two separate updates. Asking for a trailing blank line is what keeps the steps apart.
+
 Instructions are advisory. A model can still skip the narration, and a client can still choose not
 to render text that arrives in the same turn as a tool call. If the UI stays quiet, that is the
 client's rendering, not the server.
@@ -559,5 +563,7 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   a run of silent calls looked like an empty answer that jumped straight to the result. The server
   instructions now require one line of plain text before each call, and the `code` description
   repeats it because that description is resent on every request.
+- `v0.4.2` requires a blank line after each narration line. Without it the client concatenated
+  consecutive updates into one run-on paragraph, so the steps were visible but unreadable.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
