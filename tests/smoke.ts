@@ -48,10 +48,13 @@ if (!instructions.includes("small-prs")) {
 if (!instructions.includes("Speak before you act")) {
   throw new Error("instructions lost the narration rule");
 }
-// A bullet list is what keeps steps on separate lines. Asking for plain
-// sentences was not enough: consecutive blocks were joined into one paragraph.
-if (!instructions.includes("Markdown bullet list")) {
-  throw new Error("instructions lost the bullet-list narration rule");
+// The client joins text blocks with no separator, so the break has to be a
+// character that survives the join. Two earlier attempts failed: a blank line
+// was deleted, and a bullet marker survived as "...codebase.- Read the shop...".
+// The rule is now a trailing ellipsis, which reads as progress and has no
+// lookalike a model might substitute.
+if (!instructions.includes("end it with an ellipsis")) {
+  throw new Error("instructions lost the ellipsis separator rule");
 }
 console.log(`[instructions list skills] yes`);
 

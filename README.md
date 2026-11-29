@@ -40,14 +40,14 @@ Pin a release tag or commit. A bare `github:` spec is resolved once and then cac
 running the commit it first saw even after you push:
 
 ```bash
-bunx github:pradigunara/tinyswe-mcp#v0.5.0
+bunx github:pradigunara/tinyswe-mcp#v0.5.1
 ```
 
 The suffix accepts a tag, a commit SHA, or a branch name:
 
 | Specifier | Behaviour |
 | --- | --- |
-| `#v0.5.0` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
+| `#v0.5.1` | Release tag. Re-resolves when the tag in the specifier changes. **Use this.** |
 | `#17105f8` | Exact commit, same idea, stricter. |
 | `#main` | Resolved once, then cached. Goes stale after new commits. |
 | *(none)* | Same as `#main`, and the most likely to be stale. |
@@ -96,7 +96,7 @@ forwarded by simple stdio proxies, so configuration is the documented replacemen
   "mcpServers": {
     "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/tinyswe-mcp#v0.5.0"],
+      "args": ["github:pradigunara/tinyswe-mcp#v0.5.1"],
       "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -116,7 +116,7 @@ process's cwd and environment. Pass the root through `env` in the proxy's `confi
   "mcpServers": {
     "tinyswe": {
       "command": "bunx",
-      "args": ["github:pradigunara/tinyswe-mcp#v0.5.0"],
+      "args": ["github:pradigunara/tinyswe-mcp#v0.5.1"],
       "env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project" }
     }
   }
@@ -140,19 +140,40 @@ return (await run("ls -la")).output;
 
 ### Narration
 
-The server tells the model to narrate as a **Markdown bullet list**: one `- ` bullet before each
-tool call, added to the same list as it works. This exists because of how a tool call is rendered: it
-appears as a collapsed chip, not as prose. On a remote client such as Gemini web, a model that called
-tools silently showed the user an empty answer that then jumped to the finished result.
+The server tells the model to narrate with **one short sentence before each tool call, ending in an
+ellipsis and a space**. This exists because of how a tool call is rendered: it appears as a collapsed
+chip, not as prose. On a remote client such as Gemini web, a model that called tools silently showed
+the user an empty answer that then jumped to the finished result.
 
 The rule lives in two places on purpose. The server `instructions` carry it once per session, and
 the `code` tool description repeats it in one sentence because a tool description is resent on every
 request, so it survives a long session where the opening instructions have scrolled far back.
 
-A list rather than a sentence is the point. Asking for plain lines, or for a blank line after each,
-did not survive: clients concatenate consecutive text blocks, so the steps arrived as
-`Reading the changelog.Inspecting the commits`. A bullet is a line-oriented structure, so a model
-emits a newline between items as part of writing the list, and each step keeps its own line.
+**The separator is a trailing ellipsis, and it was arrived at by failing three times.** The failures
+are worth recording, because each one looked correct in the instructions and was wrong on screen:
+
+| Asked for | What the user saw |
+| --- | --- |
+| Lines with a blank line after each | `Reading the changelog.Inspecting the commits` |
+| A Markdown bullet list | `...across its codebase.- Read the shop, buy, cooldown...` |
+| Sentences ending in a full stop | Correct, but the steps stopped reading as steps |
+
+The client joins consecutive text blocks with **no separator at all**: it deletes newlines and keeps
+everything else. A bullet marker is a character, so it survives and lands mid-sentence, which is
+worse than no marker at all.
+
+An ellipsis wins on three counts:
+
+- **It survives the join**, because it is a character, not whitespace.
+- **It reads as progress.** Joined blocks give
+  `Reading the shop... Checking the drop pool... Reading claim-card.ts...`, which is what the user
+  wants to see, not a run-on paragraph.
+- **It has no lookalike.** An em dash was the obvious alternative, but a model that substitutes a
+  plain hyphen for it reproduces the original bug exactly. There is no ASCII stand-in for `...`.
+
+The instruction states the rule positively and stops there. Listing what not to do (no bullets, no
+dashes) was tried and removed: it costs tokens, and the positive form already produces the right
+output.
 
 Instructions are advisory. A model can still skip the narration, and a client can still choose not
 to render text that arrives in the same turn as a tool call. If the UI stays quiet, that is the
@@ -596,5 +617,9 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   the work inside a `code` call, which is otherwise a single opaque MCP request. It also changes the
   narration rule from "one line with a blank line after it" to a Markdown bullet list, because the
   blank line did not survive the client's concatenation of text blocks.
+- `v0.5.1` changes the narration separator to a trailing ellipsis. The bullet list survived as a
+  character and was joined mid-sentence, giving `...across its codebase.- Read the shop...`. The
+  client removes newlines and keeps everything else, so the separator has to be a character that
+  reads as progress and has no ASCII lookalike a model might substitute.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
