@@ -17,7 +17,27 @@ export type CodeResult = {
   error?: { code?: string; message: string; stack?: string };
   timedOut: boolean;
   ms: number;
+  /** Instruction files discovered during this call, already rendered. */
+  agents: string[];
 };
+
+/**
+ * Instruction files already delivered in this session.
+ *
+ * Each `code` call gets a fresh worker, so this cannot live in the worker: it
+ * would forget everything between calls and paste the same AGENTS.md into every
+ * result. Module state in the server process is the right lifetime, which is one
+ * session, since the process is one MCP connection.
+ */
+const deliveredInstructions = new Set<string>();
+
+/** Mark files as delivered without showing them again, e.g. after `init`. */
+export function rememberInstructions(paths: string[]): void {
+  for (const file of paths) deliveredInstructions.add(file);
+}
+
+/** What the worker sends back: a CodeResult plus the paths it just discovered. */
+type WorkerResult = Omit<CodeResult, "timedOut" | "ms"> & { agentsPaths?: string[] };
 
 function clampTimeout(timeout: number | undefined): number {
   const value = Math.floor(timeout ?? DEFAULT_CODE_TIMEOUT);
@@ -53,6 +73,7 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
       finish({
         ok: false,
         logs: [],
+        agents: [],
         error: {
           code: "TIMEOUT",
           message:
@@ -64,14 +85,22 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
       });
     }, timeoutMs);
 
-    worker.onmessage = (event: MessageEvent<Omit<CodeResult, "timedOut" | "ms">>) => {
-      finish({ ...event.data, timedOut: false, ms: Date.now() - started });
+    worker.onmessage = (event: MessageEvent<WorkerResult>) => {
+      // Merge what this call found so the next call does not repeat it.
+      for (const file of event.data.agentsPaths ?? []) deliveredInstructions.add(file);
+      finish({
+        ...event.data,
+        agents: event.data.agents ?? [],
+        timedOut: false,
+        ms: Date.now() - started,
+      });
     };
 
     worker.onerror = (event: ErrorEvent) => {
       finish({
         ok: false,
         logs: [],
+        agents: [],
         error: { message: event.message || "worker crashed" },
         timedOut: false,
         ms: Date.now() - started,
@@ -80,12 +109,14 @@ export async function runCode(code: string, timeoutSeconds?: number): Promise<Co
 
     // The budget lets `run` clamp to the time actually left, so an inner timeout
     // can never be larger than the outer one. The event log is passed the same
-    // way, since a worker does not observe the parent's environment.
+    // way, since a worker does not observe the parent's environment. The
+    // already-delivered instruction files go the same route, for the same reason.
     worker.postMessage({
       code,
       root: workspaceRoot(),
       budgetMs: timeoutMs,
       eventLog: process.env.TINYSWE_EVENT_LOG,
+      knownInstructions: [...deliveredInstructions],
     });
   });
 }
@@ -94,7 +125,10 @@ export function formatCodeResult(result: CodeResult): string {
   const parts: string[] = [];
 
   if (result.logs.length) {
-    parts.push(`--- logs ---\n${result.logs.join("\n")}`);
+    // XML like every other block in the result. A `--- logs ---` header was a
+    // Markdown-ism in an otherwise tag-delimited format, and it could also be
+    // forged by logged text; a closing tag cannot.
+    parts.push(`<logs>\n${result.logs.join("\n")}\n</logs>`);
   }
   // `ok` and `ms` ride on the frame's opening tag, so the result needs no header
   // line of its own.
@@ -109,5 +143,17 @@ export function formatCodeResult(result: CodeResult): string {
       : "";
     parts.push(clip(renderResult(`${code}${result.error.message}${stack}`, meta).text));
   }
+
+  // Instruction files come last, after the frame and its `<ref>` blocks. The
+  // frame and refs are one unit the reader decodes together, so nothing is
+  // inserted between them. The blocks describe what applies to the *next* call,
+  // so reading them after this call's result is the right order.
+  if (result.agents.length) {
+    parts.push(
+      "Instruction files for the directory this call touched, delivered once per session:",
+      ...result.agents,
+    );
+  }
+
   return parts.join("\n");
 }

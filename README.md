@@ -6,10 +6,11 @@ This is not a wrapper around the mini-SWE-agent loop. mini-SWE-agent works becau
 nothing but bash; this server exposes that same capability to a client such as Claude Desktop or
 Cursor, so the client's model does the reasoning and this process does the work.
 
-One tool:
+Three tools:
 
 | Tool | Purpose |
 | --- | --- |
+| `init` | Project instructions, personal instructions, the workspace layout, git status, and the skill list. Call once per session. |
 | `skill` | Discover and load reusable instruction sets from `~/.agents/skills`. |
 | `code` | Run JavaScript with `run`, `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and `grep` in scope. |
 
@@ -19,9 +20,12 @@ per command and 18ms of worker startup. Break-even was roughly 39 commands per t
 did not support it. `run("git status")` is one line inside `code`, and `run` is bound as a bare global
 so it needs no prefix.
 
-`skill` is a second tool because discovery needs to be visible before the model knows to look. Its
-trimmed schema costs about 300 tokens per request, which is the price of discoverability. The skill
-catalogue itself is delivered once in the server's `instructions` rather than in the description.
+`init` takes no arguments, so its schema is about 60 tokens per request, and it is what makes the
+skill catalogue reachable at all. See [Instructions](#instructions) for why the catalogue could not
+stay in the server's `instructions`.
+
+`skill` is a separate tool because discovery needs to be visible before the model knows to look. Its
+schema costs about 256 tokens per request, which is the price of discoverability.
 
 The command runner is called `run`, not `bash`, on purpose. It never invokes a shell, so a name
 promising shell features would be a trap: a model would reach for `ls | head` and lose a turn. The
@@ -344,9 +348,28 @@ the call metadata and the encoding, so the result needs no header line of its ow
 `format` is `json` for structured data or `text` for a string. `timed_out="true"` appears when the run
 was killed. Failures use the same frame, with the error message as the body.
 
+A result can carry up to three optional blocks around that frame, always in this order:
+
+| Block | When | Content |
+| --- | --- | --- |
+| `<logs>` | the code called `console.*` | captured output, one line each |
+| `<code_return>` | always | the return value |
+| `<ref>` | a value was lifted out | long multi-line text, after the frame |
+| `<agents>` | the call touched a directory with a new `AGENTS.md` | that file, see [Instructions](#instructions) |
+
+`<logs>` replaced a `--- logs ---` header. That was a Markdown-ism in an otherwise tag-delimited
+format, and logged text could forge it. The same reasoning applies as for `<ref>`: a closing tag is
+what says where a block ends.
+
+Two limits keep the log block from crowding out the result. A single line is capped at 2,000
+characters with `… [N chars elided]`, and the block as a whole stops at 20,000. The per-line cap
+matters more than it looks: without it, one `console.log(hugeObject)` spends the entire budget on one
+line and silently drops everything logged after it, which is exactly the output worth reading.
+
 The frame is not decoration. A bare `--- @@1 ---` line cannot say where a block *ends*, and file
 content can contain that line verbatim. Reading this project's own README forged a delimiter, so a
-reader saw two blocks where only one existed. An explicit closing tag fixes it.
+reader saw two blocks where only one existed. An explicit closing tag fixes it. Logged text containing
+`</logs>` is escaped to `<\/logs>` for the same reason.
 
 A newline inside a JSON string is escaped as `\n`. That costs two characters instead of one and makes
 the reader parse `\n` instead of seeing a line break. So any string of 200 characters or more that
@@ -380,6 +403,115 @@ Two related decisions:
   pure noise: five characters per coloured token. Non-TTY output usually has none, but a tool that
   honours `--color=always` does. On a coloured compiler log this removed 35% of the bytes.
 
+## Instructions
+
+`init` is how the agent learns how you want it to work. It returns, in order:
+
+1. the personal file at `~/.agents/AGENTS.md`;
+2. the project's `AGENTS.md` at the workspace root;
+3. the skill catalogue;
+4. the workspace layout: top-level entries, with `(git)` on subdirectories that are repositories;
+5. `git status` for the root, when the root is a repository;
+6. a `# Notes` section naming what was missing or truncated.
+
+```
+<init root="/home/you/projects" source="TINYSWE_MCP_ROOT" files="2" skills="26">
+# Instructions
+Personal first, then project. A later file is more specific and overrides an earlier one; the user's request overrides both.
+
+## ~/.agents/AGENTS.md
+...
+## AGENTS.md
+...
+# Skills (26)
+- small-prs: Plans and ships multi-step work as a stack of small PRs
+
+# Workspace
+/home/you/projects/
+- ductor/ (git)
+- lucia/ (git)
+- notes.md
+
+# Git status
+not a repository at the root. Directories marked (git) above are; inspect one with run("git status", { cwd: "<dir>" }).
+</init>
+```
+
+The tag carries the root and how it was chosen, so a session that reads the wrong tree is visible
+rather than mysterious.
+
+**Precedence is stated, not enforced.** The server cannot stop a model from ignoring a rule. What it
+can do is put the files in one place, order them personal-then-project, and say which wins. That
+mirrors the [AGENTS.md](https://agents.md/) convention, where the closest file wins and an explicit
+request from the user overrides everything.
+
+**The budget is spent on the closest file first.** `TINYSWE_MCP_INSTRUCTIONS_MAX` sets the ceiling in
+bytes, 32,768 by default. The project file is charged before the personal one, which is the opposite
+of reading order on purpose: a long personal file must never crowd out the rules that govern the code
+being edited. A file that does not fit is truncated with a note, never silently dropped.
+
+A symlinked `AGENTS.md` is followed, because a dotfiles-managed personal file is normally a link. The
+project file is resolved through the same confinement check as every other read, so a repository
+cannot ship `AGENTS.md` as a link to `/etc/passwd` and have it read into context.
+
+### The workspace briefing
+
+Two sections save the exploration a session would otherwise start with. The listing is the root's
+top-level entries, directories first, capped at 60. Directories that are repositories are marked
+`(git)`, which is the useful part when the root is not itself a repository: it shows where `git`
+applies without probing each one.
+
+`git status` runs once, for the root only, with `--porcelain=v1 --branch`, a 10-second timeout, and a
+40-line cap. One status per repository would cost a process each, and a workspace root holding several
+repositories is a normal setup here. The listing marks the others, and the model can run
+`git status` with a `cwd` when it needs one. Any failure degrades to a note rather than failing the
+tool, because a briefing must not break on a missing `git`.
+
+**Nested instruction files are not listed.** They arrive through discovery, below, at the moment a
+call touches their directory. Listing them in `init` would spend tokens on every session for trees the
+agent may never open, and would invite reading them before they are relevant.
+
+### Instructions are also delivered as you descend
+
+A workspace root that is not itself a repository often holds several, each with its own `AGENTS.md`.
+Waiting for the model to call `init` again, or to ask, means it works in `lucia/` under the root's
+rules. So the file tools discover instructions on the way down:
+
+| Trigger | Directory used |
+| --- | --- |
+| `readFile`, `writeFile`, `editFile` | the file's parent |
+| `listDir` | the directory listed |
+| `glob`, `grep` | `options.path`, or the root |
+
+When a call touches a directory that has an `AGENTS.md` not yet delivered, the file is appended to
+that call's result:
+
+```
+<code_return ok="true" ms="61" format="json">
+{"path":"lucia/src/index.ts","content":"1\texport const x = 1;\n2\t"}
+</code_return>
+Instruction files for the directory this call touched, delivered once per session:
+<agents path="lucia/AGENTS.md">
+# Lucia rules
+This app uses Drizzle. Run `bun test` before finishing.
+</agents>
+```
+
+Four decisions in that:
+
+- **After the frame, not before.** `<code_return>` and its `<ref>` blocks are one unit the reader
+  decodes together, so nothing is inserted between them. The blocks describe what applies to the next
+  call, so trailing the result is also the right reading order.
+- **Once per session.** Each `code` call gets a fresh worker, so the record of what was delivered lives
+  in the server process, which lasts exactly one MCP connection. Repeating a read of the same tree
+  delivers nothing the second time.
+- **Only new files.** Discovery walks from the touched directory up to the root, so the closest file
+  arrives first and the root file arrives alongside it the first time.
+- **`run` does not discover.** A shell command's paths are only knowable from its arguments, and
+  guessing would fire on every `git status`. File tools know the directory, so they carry it.
+
+`init` marks what it returned as delivered, so the first read afterwards does not repeat it.
+
 ## Skills
 
 The `skill` tool reads skill directories from `~/.agents/skills` (override with
@@ -397,21 +529,26 @@ This is progressive disclosure, which the numbers make necessary:
 
 | What | Size | When |
 | --- | --- | --- |
-| Skill catalogue in server `instructions` | 6,127 chars (~1,532 tokens) | once per session |
+| Skill catalogue in the `init` result | 6,127 chars (~1,532 tokens) | once per session, on request |
 | Discovery via `skill({action:"list"})` | 5,688 chars (~1,422 tokens) | only when called |
 | All SKILL.md bodies | 114,698 chars (~28,675 tokens) | never sent wholesale |
-| The `skill` tool schema | 1,202 chars (~300 tokens) | every request |
+| The `skill` tool schema | 1,023 chars (~256 tokens) | every request |
+| `tools/list` in total | 3,879 chars (~970 tokens) | every request |
 
-**The skill list arrives at startup, not on request.** It goes in the server's `instructions`, which
-the MCP `initialize` response carries once per session. That is the key distinction: a tool description
-is resent on every request, so putting ~1,400 tokens of catalogue there would cost it on every turn,
-while `instructions` costs it once.
+**The catalogue arrives from `init`, not from `instructions`.** It used to live in the server's
+`instructions`, which is delivered once per session by the `initialize` response. That reasoning was
+sound but rested on an assumption that turned out to be false: `instructions` is not always forwarded.
+A proxy that answers `initialize` itself drops it, and a browser client then saw a `skill` description
+pointing at a list it could never reach. Measured through `@srbhptl39/mcp-superassistant-proxy` 0.1.9,
+the client received no instructions at all. A tool call works through every client, so the catalogue
+moved there and `instructions` keeps only a pointer.
 
-One consequence worth knowing: the list is a snapshot. A skill added mid-session appears only after
-calling `skill({action:"list"})`, which re-reads the directory.
+One consequence worth knowing: the list is a snapshot taken when `init` is called. A skill added
+mid-session appears after calling `init` again or `skill({action:"list"})`, both of which re-read the
+directory.
 
-Note the SDK detail that makes this work: `instructions` is the **second** argument to `McpServer`.
-Passing it inside the server-info object is silently ignored, and the catalogue would never be sent.
+Note the SDK detail that makes the pointer work: `instructions` is the **second** argument to
+`McpServer`. Passing it inside the server-info object is silently ignored.
 
 ```ts
 new McpServer({ name: "tinyswe-mcp", version: VERSION }, { instructions: buildInstructions() });
@@ -547,6 +684,7 @@ bun install
 bun run src/cli.ts          # run over stdio
 bun run typecheck
 bun run tests/unit.ts       # behavioral tests, no MCP transport
+bun run tests/instructions.ts  # AGENTS.md discovery and the init payload
 bun run tests/smoke.ts      # end to end over stdio
 ```
 
@@ -557,18 +695,23 @@ symlinked script, a `-c` shebang, and a non-expanded argument). It also asserts 
 skill loads**, which is the invariant the catalogue depends on. `tests/unit.ts` covers the argv tokenizer, every rejection path, path confinement, the file
 tools, and the sandbox (including that a runaway loop is killed and that host access from the worker is
 possible by design). `tests/root.ts` covers root resolution, including the refusal to start with a root
-of `/` or your home directory. `tests/smoke.ts` spawns the real server and drives it as an MCP client.
+of `/` or your home directory. `tests/instructions.ts` covers instruction discovery: the `init`
+payload, walking up from a touched directory, not repeating a delivered file, delivering a second
+tree's file, spending the budget on the closest file, and refusing a directory outside the root. Each
+case runs in a child process, because the module resolves the workspace root at import time.
+`tests/smoke.ts` spawns the real server and drives it as an MCP client.
 
 ## Layout
 
 | Path | Role |
 | --- | --- |
 | `src/cli.ts` | Entry point with a `bun` shebang, so `bunx` needs no build. |
-| `src/server.ts` | MCP wiring: one `registerTool` call. |
+| `src/server.ts` | MCP wiring: one `registerTool` call per tool. |
 | `src/command.ts` | Tokenizer, argv validation, shell-free execution. |
 | `src/tools.ts` | `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, `grep`. |
 | `src/workspace.ts` | Root resolution, path confinement, `ToolError`. |
-| `src/sandbox.ts` | Worker lifecycle, timeout, result formatting. |
+| `src/instructions.ts` | `AGENTS.md` discovery, the `init` payload, `<agents>` blocks. |
+| `src/sandbox.ts` | Worker lifecycle, timeout, result formatting, the delivered-file record. |
 | `src/serialize.ts` | Compact JSON in a `<code_return>` frame, uniform arrays compacted to `{fields, rows}`, multi-line text lifted into `<ref>` blocks. |
 | `src/skills.ts` | Skill discovery, frontmatter parsing, contained reads, script execution. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
@@ -621,5 +764,17 @@ of `/` or your home directory. `tests/smoke.ts` spawns the real server and drive
   character and was joined mid-sentence, giving `...across its codebase.- Read the shop...`. The
   client removes newlines and keeps everything else, so the separator has to be a character that
   reads as progress and has no ASCII lookalike a model might substitute.
+- `v0.6.0` adds `init` and instruction discovery, and moves the skill catalogue out of `instructions`.
+  That field is not universally forwarded: through `mcp-superassistant-proxy` 0.1.9 the client
+  received none of it, so the catalogue and the `skill` pointer were unreachable. `init` returns the
+  personal `~/.agents/AGENTS.md`, the project `AGENTS.md`, the workspace layout with `(git)` markers,
+  `git status` for the root, and the catalogue. The file tools deliver a nested `AGENTS.md` as an
+  `<agents>` block the first time a call touches that directory. Console output is now framed as
+  `<logs>` instead of a `--- logs ---` header, a single log line is capped so it cannot swallow the
+  rest, and `</logs>` in logged text is escaped. `tools/list` also shrank from 4,795 to 3,879
+  characters: the worked examples left `code`'s description, since the `BAD_ARGUMENT` error already
+  names the replacement at the moment it is needed, and the `init` pointer moved into that
+  description because `instructions` does not survive a proxy. **Behaviour change:** a client that
+  relied on the catalogue arriving in `instructions` must call `init`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

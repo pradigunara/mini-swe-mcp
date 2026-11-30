@@ -10,17 +10,31 @@ import { configureEvents } from "./events.ts";
 import { configureRoot } from "./workspace.ts";
 
 const MAX_LOG_CHARS = 20_000;
+/**
+ * A single line is capped before the total is charged.
+ *
+ * Without this, one `console.log(hugeObject)` spends the whole budget on one
+ * line and silently drops everything logged after it, which is exactly when the
+ * later lines matter. Truncating the line keeps the rest visible.
+ */
+const MAX_LOG_LINE = 2_000;
 
 type Outbound =
-  | { ok: true; result: unknown; logs: string[] }
-  | { ok: false; error: { code?: string; message: string; stack?: string }; logs: string[] };
+  | { ok: true; result: unknown; logs: string[]; agents: string[]; agentsPaths: string[] }
+  | {
+      ok: false;
+      error: { code?: string; message: string; stack?: string };
+      logs: string[];
+      agents: string[];
+      agentsPaths: string[];
+    };
 
 const logs: string[] = [];
 let logChars = 0;
 
 function record(args: unknown[]): void {
   if (logChars >= MAX_LOG_CHARS) return;
-  const line = args
+  const joined = args
     .map((arg) => {
       if (typeof arg === "string") return arg;
       try {
@@ -30,8 +44,14 @@ function record(args: unknown[]): void {
       }
     })
     .join(" ");
+  const elided = joined.length - MAX_LOG_LINE;
+  const line =
+    elided > 0 ? `${joined.slice(0, MAX_LOG_LINE)}… [${elided} chars elided]` : joined;
+  // The block is delimited by `</logs>`, so logged text containing that would
+  // close it early and forge a second block. This is the same forgery class as
+  // `<ref>`; the escape keeps the content readable and the delimiter unique.
   logChars += line.length;
-  logs.push(line);
+  logs.push(line.replaceAll("</logs>", "<\\/logs>"));
 }
 
 // Capture console output so the caller sees it in the tool result instead of
@@ -56,7 +76,14 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
   ...args: string[]
 ) => (...values: unknown[]) => Promise<unknown>;
 
-type Inbound = { code: string; root: string; budgetMs?: number; eventLog?: string };
+type Inbound = {
+  code: string;
+  root: string;
+  budgetMs?: number;
+  eventLog?: string;
+  /** Instruction files already delivered this session, so none repeat. */
+  knownInstructions?: string[];
+};
 
 /** Worker scope, typed locally so we do not need the DOM lib. */
 const scope = globalThis as unknown as {
@@ -76,20 +103,35 @@ scope.onmessage = async (event: MessageEvent<Inbound>) => {
   // timeout, rather than racing the worker kill and losing to a generic error.
   const deadline = Date.now() + (event.data?.budgetMs ?? 0);
   const remainingSeconds = () => Math.max(1, Math.ceil((deadline - Date.now()) / 1000) - 1);
-  const api = createApi(remainingSeconds);
+  // Discovery state for this call. The parent owns what was already delivered,
+  // so it arrives here and only the new files go back.
+  const discovery = {
+    known: new Set(event.data?.knownInstructions ?? []),
+    blocks: [] as string[],
+    paths: [] as string[],
+  };
+  const api = createApi(remainingSeconds, discovery);
 
   try {
     // `run` is bound as a bare global as well as tools.run, so a one-liner does
     // not need the prefix: `return run("git status")`.
     const fn = new AsyncFunction("tools", "run", code);
     const result = await fn(api, api.run);
-    scope.postMessage({ ok: true, result: safeValue(result), logs });
+    scope.postMessage({
+      ok: true,
+      result: safeValue(result),
+      logs,
+      agents: discovery.blocks,
+      agentsPaths: discovery.paths,
+    });
   } catch (error) {
     const err = error as { code?: string; message?: string; stack?: string };
     scope.postMessage({
       ok: false,
       error: { code: err?.code, message: err?.message ?? String(error), stack: err?.stack },
       logs,
+      agents: discovery.blocks,
+      agentsPaths: discovery.paths,
     });
   }
 };

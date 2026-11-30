@@ -1,7 +1,10 @@
+import path from "node:path";
+
 import { DEFAULT_TIMEOUT, MAX_TIMEOUT, runCommand } from "./command.ts";
 import { emit } from "./events.ts";
+import { discoverInstructions } from "./instructions.ts";
 import { editFile, glob, grep, listDir, readFile, writeFile } from "./tools.ts";
-import { workspaceRoot } from "./workspace.ts";
+import { confine, workspaceRoot } from "./workspace.ts";
 
 /** Keep one event line short; the UI truncates further to fit its column. */
 function short(text: string, max = 90): string {
@@ -50,13 +53,49 @@ function summarise(tool: string, value: unknown): string {
 }
 
 /**
+ * Discovered instruction files, accumulated for one `code` call.
+ *
+ * The worker is fresh on every call, so what was already delivered lives in the
+ * parent and arrives here as `known`; whatever this call finds is returned and
+ * the parent merges it. Without that split, the same AGENTS.md would be pasted
+ * into every result.
+ */
+export type Discovery = {
+  known: Set<string>;
+  blocks: string[];
+  paths: string[];
+};
+
+/**
  * Time one tool call and emit it for the supervising UI.
  *
  * The tools are a mix of sync and async, so both shapes are handled here rather
  * than at seven call sites. A rejection is reported and rethrown untouched, so
  * sandbox code still sees the original error with its `code`.
+ *
+ * `dir` is the directory the call touches, if it has one. Discovery hangs here
+ * because this is the single choke point every tool already passes through, so
+ * no tool can be added without also reporting where it worked.
  */
-function timed<R>(tool: string, target: string, run: () => R): R {
+function timed<R>(
+  tool: string,
+  target: string,
+  run: () => R,
+  discovery?: Discovery,
+  dir?: string,
+): R {
+  if (discovery && dir !== undefined) {
+    // Never let discovery break the tool it is describing.
+    try {
+      const found = discoverInstructions(dir, discovery.known);
+      for (const file of found.paths) discovery.known.add(file);
+      discovery.blocks.push(...found.blocks);
+      discovery.paths.push(...found.paths);
+    } catch {
+      // A missing or unreadable instruction file is not a tool failure.
+    }
+  }
+
   const started = Date.now();
   const label = short(target);
   const report = (ok: boolean, detail: string): void =>
@@ -99,27 +138,55 @@ function timed<R>(tool: string, target: string, run: () => R): R {
  * and no detail. The wrapper is a single choke point, so no tool can be added
  * without being reported.
  */
-export function createApi(remainingSeconds?: () => number) {
+export function createApi(remainingSeconds?: () => number, discovery?: Discovery) {
   const run = (command: string, options: { cwd?: string; timeout?: number } = {}) =>
     runCommand(command, { ...options, cap: remainingSeconds?.() });
+
+  /** The directory a path argument lives in, resolved, or undefined. */
+  const dirOf = (input: string): string | undefined => {
+    try {
+      return path.dirname(confine(input));
+    } catch {
+      return undefined;
+    }
+  };
+  /** A directory argument, resolved, or undefined. */
+  const asDir = (input: string | undefined): string | undefined => {
+    try {
+      return confine(input ?? ".");
+    } catch {
+      return undefined;
+    }
+  };
 
   return {
     root: workspaceRoot(),
     readFile: (input: string, options: { offset?: number; limit?: number } = {}) =>
-      timed("readFile", input, () => readFile(input, options)),
+      timed("readFile", input, () => readFile(input, options), discovery, dirOf(input)),
     writeFile: (input: string, content: string) =>
-      timed("writeFile", input, () => writeFile(input, content)),
+      timed("writeFile", input, () => writeFile(input, content), discovery, dirOf(input)),
     editFile: (
       input: string,
       oldString: string,
       newString: string,
       options: { replaceAll?: boolean } = {},
-    ) => timed("editFile", input, () => editFile(input, oldString, newString, options)),
-    listDir: (input = ".") => timed("listDir", input, () => listDir(input)),
+    ) =>
+      timed(
+        "editFile",
+        input,
+        () => editFile(input, oldString, newString, options),
+        discovery,
+        dirOf(input),
+      ),
+    listDir: (input = ".") =>
+      timed("listDir", input, () => listDir(input), discovery, asDir(input)),
     glob: (pattern: string, options: { path?: string } = {}) =>
-      timed("glob", pattern, () => glob(pattern, options)),
+      timed("glob", pattern, () => glob(pattern, options), discovery, asDir(options.path)),
     grep: (pattern: string, options: Parameters<typeof grep>[1] = {}) =>
-      timed("grep", pattern, () => grep(pattern, options)),
+      timed("grep", pattern, () => grep(pattern, options), discovery, asDir(options.path)),
+    // `run` deliberately does not discover. It is a shell command, and the path
+    // it touches is only knowable from its arguments; guessing there would fire
+    // on every `git status`. File tools know the directory, so they carry it.
     run: (command: string, options: { cwd?: string; timeout?: number } = {}) =>
       timed("run", command, () => run(command, options)),
   };
@@ -132,44 +199,31 @@ export type SandboxApi = ReturnType<typeof createApi>;
  *
  * This lives next to the implementation so the two cannot drift: the `code`
  * tool's description is built from this string.
+ *
+ * Kept terse because this text is resent on every request. The long worked
+ * examples that used to be here were removed: each one showed how to replace a
+ * rejected shell idiom, and the `BAD_ARGUMENT` error already names that
+ * replacement at the moment it is needed, which is both cheaper and better
+ * timed. What stays is what nothing else states: the error codes to branch on,
+ * and the fact that a `run` timeout is clamped by the enclosing `code` budget.
  */
-export const API_DOC = `Inside the sandbox, an object named \`tools\` is available. \`run\` is also bound as a
-bare global, so \`await run("ls")\` works without the prefix. All paths are relative to
-the workspace root unless absolute and inside it. Failures throw an Error whose
-\`code\` is one of: ESCAPES_ROOT, NOT_FOUND, NOT_A_FILE, NOT_A_DIRECTORY, IS_BINARY,
-AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
+export const API_DOC = `Inside \`code\`, \`tools\` holds the file and command API, and \`run\` is also a bare
+global. Paths are relative to the workspace root unless absolute and inside it.
+Failures throw an Error whose \`code\` is one of: ESCAPES_ROOT, NOT_FOUND, NOT_A_FILE,
+NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
 
-  tools.root                      // absolute workspace root
-  tools.readFile(path, { offset?, limit? })
-      -> { path, startLine, content, totalLines }
-  tools.writeFile(path, content)  -> { path, bytes }
-  tools.editFile(path, oldString, newString, { replaceAll? })
-      -> { path, replaced }        // throws AMBIGUOUS_MATCH unless unique or replaceAll
-  tools.listDir(path?)            -> { path, entries: [{ name, type, size? }], truncated }
-  tools.glob(pattern, { path? })  -> string[]
-  tools.grep(pattern, { path?, glob?, ignoreCase?, fixed? })
-      -> [{ file, line, text }]
-  tools.run(command, { cwd?, timeout? })
-      -> { code, output, timedOut, cwd, ms, argv }
+  tools.root
+  tools.readFile(path, {offset?, limit?})              -> {path, startLine, content, totalLines}
+  tools.writeFile(path, content)                       -> {path, bytes}
+  tools.editFile(path, old, new, {replaceAll?})        -> {path, replaced}  // unique or replaceAll
+  tools.listDir(path?)                                 -> {path, entries, truncated}
+  tools.glob(pattern, {path?})                         -> string[]
+  tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?}) -> [{file, line, text}]
+  tools.run(command, {cwd?, timeout?})                 -> {code, output, timedOut, cwd, ms, argv}
 
-\`run\` executes ONE command with no shell: chaining, pipes, redirection, globbing, and
-variable expansion are rejected. Compose here instead. Use \`cwd\` instead of \`cd\`, and
-\`tools.glob\` instead of a glob argument.
-
-\`timeout\` is in seconds and is clamped to the time left in the \`code\` call, so a long
-command needs a larger \`code\` timeout as well. Default ${DEFAULT_TIMEOUT}s, ceiling
-${MAX_TIMEOUT}s, both set by TINYSWE_MCP_TIMEOUT and TINYSWE_MCP_MAX_TIMEOUT.
-
-  // a slow test suite: raise both layers
-  // code({ timeout: 600, code: 'return await run("bun run test")' })
-
-  // instead of: cd sub && bun test
-  await run("bun test", { cwd: "sub" });
-
-  // instead of: grep -r TODO src
-  const hits = tools.grep("TODO", { path: "src" });
-
-  // instead of: for f in *.ts; do ...; done
-  for (const f of tools.glob("**/*.ts")) {
-    const { content } = tools.readFile(f, { limit: 1 });
-  }`;
+\`run\` executes ONE command with no shell: no pipes, chaining, redirection, globbing, or
+expansion. Compose here instead; use \`cwd\` rather than \`cd\`, and \`tools.glob\` rather
+than a glob argument. \`timeout\` is in seconds, clamped to the time left in the \`code\`
+call, so a long command needs a larger \`code\` timeout too.
+Default ${DEFAULT_TIMEOUT}s, ceiling ${MAX_TIMEOUT}s, set by TINYSWE_MCP_TIMEOUT and
+TINYSWE_MCP_MAX_TIMEOUT.`;

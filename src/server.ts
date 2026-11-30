@@ -6,7 +6,8 @@ import pkg from "../package.json" with { type: "json" };
 
 import { API_DOC } from "./api.ts";
 import { formatRun } from "./command.ts";
-import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, runCode } from "./sandbox.ts";
+import { renderInit } from "./instructions.ts";
+import { DEFAULT_CODE_TIMEOUT, MAX_CODE_TIMEOUT, formatCodeResult, rememberInstructions, runCode } from "./sandbox.ts";
 import { renderResult } from "./serialize.ts";
 import { listSkills, loadSkill, readSkillFile, runSkillScript } from "./skills.ts";
 import { ToolError, assertUsableRoot, rootSource, workspaceRoot } from "./workspace.ts";
@@ -21,62 +22,43 @@ function errorText(error: unknown): string {
 }
 
 const SKILL_DESCRIPTION =
-  "Reusable instruction sets (skills) from disk: a directory with SKILL.md plus optional " +
-  "references/, scripts/, and assets/.\n" +
-  "The full skill list is in this server's instructions. Load the matching skill and read its " +
+  "Reusable instruction sets from ~/.agents/skills: a directory with SKILL.md plus optional " +
+  "references/, scripts/, assets/.\n" +
+  "`init` returns the catalogue; `list` refreshes it. Load the matching skill and read its " +
   "SKILL.md before acting; skills encode this user's preferred workflow, so follow them instead " +
   "of improvising.\n" +
-  "Actions: list (refresh the list, including skills added since startup), load (full SKILL.md for " +
-  "one skill), file (read one file inside a skill), run (execute a script from its scripts/ dir).\n" +
-  "Every skill is listed, including ones marked disable-model-invocation (shown as hidden); " +
-  "use those only when the user asks for them by name.";
+  "Actions: list, load (full SKILL.md), file (one file inside a skill), run (a script from its " +
+  "scripts/). Skills marked hidden are for when the user asks for them by name.";
 
 /**
  * Server instructions, delivered once in the `initialize` response.
  *
- * The skill list belongs here rather than in a tool description: `instructions`
- * is sent once per session, while a tool description is resent on every request.
- * Putting ~1,400 tokens of skill catalogue in the description would cost that on
- * every turn; here it costs it once.
+ * Deliberately short, and it holds no skill catalogue. That catalogue used to
+ * live here, on the reasoning that `instructions` is sent once per session while
+ * a tool description is resent on every request. That reasoning is right, but it
+ * assumed the field is delivered at all: a proxy that answers `initialize` itself
+ * drops it, so a browser client saw none of it. The catalogue moved into `init`,
+ * which works through every client, and this field keeps only a pointer.
  *
- * The narration rule is here for a different reason. A tool call is rendered as
- * a chip, not as prose, so a client that shows only assistant text renders a
- * silent sequence of calls as an empty answer that then jumps to the finished
- * result. The model has to be told to write, because nothing in the tool result
- * prompts it to.
- *
- * A missing or unreadable skills directory must not stop the server from
- * starting, so failures degrade to a note.
+ * The narration rule stays here, and the `code` description repeats it. A tool
+ * call is rendered as a chip, not as prose, so a client that shows only assistant
+ * text renders a silent sequence of calls as an empty answer that then jumps to
+ * the finished result. The model has to be told to write, because nothing in the
+ * tool result prompts it to.
  */
 function buildInstructions(): string {
-  const base =
-    "This server exposes `skill` for reusable instruction sets and `code` for running JavaScript " +
-    "with shell and file tools in scope. Prefer `code` for anything multi-step.\n\n" +
+  return (
+    "This server exposes `init` for project instructions, `skill` for reusable instruction sets, " +
+    "and `code` for running JavaScript with shell and file tools in scope. Prefer `code` for " +
+    "anything multi-step.\n\n" +
+    "Call `init` once at the start of a session. It returns the project's AGENTS.md, the user's " +
+    "personal ~/.agents/AGENTS.md, and the skill list; follow the rules it returns.\n\n" +
     "Speak before you act. Before each tool call, write one short sentence saying what you are " +
     "about to do and why, and end it with an ellipsis and a space: " +
     '"Reading the config... Checking the handlers." The client joins text blocks with no newline, ' +
     "so the ellipsis is what keeps the steps apart. Tool calls appear as collapsed chips, so a " +
     "silent run of them shows the user nothing until the answer appears. When the work is done, " +
-    "summarise what changed and how it was verified.";
-
-  let skills: ReturnType<typeof listSkills>;
-  try {
-    skills = listSkills();
-  } catch (error) {
-    return `${base}\n\nSkills unavailable: ${errorText(error)}`;
-  }
-
-  if (!skills.length) return `${base}\n\nNo skills found.`;
-
-  const lines = skills.map((s) => {
-    const flag = s.hidden ? " [hidden: use only when asked by name]" : "";
-    return `- ${s.name}${flag}: ${s.description}`;
-  });
-
-  return (
-    `${base}\n\n` +
-    `Available skills (${skills.length}). Load the one that matches the task with ` +
-    `skill({action:"load", name}).\n\n${lines.join("\n")}`
+    "summarise what changed and how it was verified."
   );
 }
 
@@ -87,14 +69,35 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
+    "init",
+    {
+      description:
+        "Call once at the start of a session. Returns the personal instructions " +
+        "(~/.agents/AGENTS.md), the project AGENTS.md, the workspace layout, git status, the " +
+        "skill list, and what was missing. Takes no arguments.",
+      inputSchema: z.object({}),
+    },
+    async () => {
+      try {
+        const { text, paths } = await renderInit();
+        // `init` already showed these, so a later read must not repeat them.
+        rememberInstructions(paths);
+        return { content: [{ type: "text", text }] };
+      } catch (error) {
+        return { content: [{ type: "text", text: errorText(error) }] };
+      }
+    },
+  );
+
+  server.registerTool(
     "skill",
     {
       description: SKILL_DESCRIPTION,
       inputSchema: z.object({
         action: z.enum(["list", "load", "file", "run"]),
         name: z.string().optional().describe("Skill name"),
-        path: z.string().optional().describe("File in the skill, or scripts/x.py for run"),
-        args: z.array(z.string()).optional().describe("Script arguments, not shell-interpreted"),
+        path: z.string().optional().describe("File inside the skill, or scripts/x.py for run"),
+        args: z.array(z.string()).optional().describe("Script arguments, passed literally"),
         includeHidden: z
           .boolean()
           .optional()
@@ -145,18 +148,16 @@ export function createServer(): McpServer {
     {
       description:
         "Run JavaScript with the workspace tool API in scope: file reads and writes, edits, " +
-        "globbing, grep, and single commands. Loops, conditionals, and composition all work. " +
-        "Tool failures throw errors with a `code`, so you can catch and branch. Return a value " +
-        "to get it back. Every result comes back in one frame: " +
-        '<code_return ok="true" ms="16" format="json">...</code_return>, where format is json ' +
-        "for structured data or text for a string. A uniform array of flat objects is written as " +
-        '{"fields":["a","b"],"rows":[[1,2],[3,4]]} to avoid repeating the keys on every row; ' +
-        "each row is in `fields` order. Text of 200+ characters with newlines is moved out: the " +
-        'field holds a `$ref::@@1` reference and a `<ref id="@@1">` block follows the frame. ' +
-        "`console.log` output is captured.\n\n" +
+        "globbing, grep, and single commands. Loops and composition work. Return a value to get " +
+        "it back. Call `init` once at session start for the project's AGENTS.md, the workspace " +
+        "layout, git status, and the skill list.\n\n" +
+        'The result is one `<code_return ok="…" ms="…" format="json|text">` frame, optionally ' +
+        "preceded by `<logs>` (captured console output) and followed by `<ref>` blocks for text " +
+        "lifted out of it, then `<agents>` for an AGENTS.md found while descending. A lifted " +
+        "field holds `$ref::@@1`; the block with that id follows the frame.\n\n" +
         API_DOC +
         "\n\nBefore each call, write one short sentence ending with an ellipsis and a space, " +
-        "saying what you are about to do. The call itself is shown as a chip, so unspoken work is " +
+        "saying what you are about to do. The call is shown as a chip, so unspoken work is " +
         "invisible to the user.",
       inputSchema: z.object({
         code: z
