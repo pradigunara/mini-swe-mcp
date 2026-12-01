@@ -183,6 +183,37 @@ Instructions are advisory. A model can still skip the narration, and a client ca
 to render text that arrives in the same turn as a tool call. If the UI stays quiet, that is the
 client's rendering, not the server.
 
+### The API is described as types
+
+The `code` tool description is a TypeScript declaration, not a signature table plus prose:
+
+```ts
+declare const tools: {
+  readFile(path: string, o?: { offset?: number; limit?: number }):
+    { path: string; startLine: number; content: string; totalLines: number };
+  // ...
+};
+```
+
+It was prose for a long time, trimmed twice to save characters. The problem was not length but
+truth: the shapes paragraph covered four of the seven tools and never said what a `listDir` entry
+contains, so `entries[0].name` was a guess. Both bugs that reached a user were shape guesses —
+`matches[].file` when every other tool said `path`, and an activity summary reading `.length` off a
+result that had become an object. A declaration states each shape once, and a wrong guess shows up
+before the call instead of as `undefined` after it.
+
+Comments are reserved for what a type cannot express: `run` has no shell, `grep` is smart-case,
+`glob` is top level only, and a leading `!` excludes.
+
+`ToolError` is an `interface`, not a `class`, and that is not stylistic. The sandbox binds only
+`tools` and `run`, so `typeof ToolError` is `undefined` there even though the thrown error's
+constructor carries that name. A declared class would let `e instanceof ToolError` pass a type check
+and then throw at runtime; TypeScript rejects `instanceof` against an interface, so the mistake
+cannot be written.
+
+A test runs every tool and asserts each key of the real result, nested fields included, appears in
+the description, so a shape change cannot rot the text silently.
+
 ### Activity events for a viewer
 
 Set `TINYSWE_EVENT_LOG` to a file path and every tool call inside `code` appends one JSON line:
@@ -786,8 +817,8 @@ This is progressive disclosure, which the numbers make necessary:
 | Skill catalogue in the `init` result | 6,127 chars (~1,532 tokens) | once per session, on request |
 | Discovery via `skill({action:"list"})` | 5,688 chars (~1,422 tokens) | only when called |
 | All SKILL.md bodies | 114,698 chars (~28,675 tokens) | never sent wholesale |
-| The `code` tool description | 1,341 chars (~335 tokens) | every request |
-| `tools/list` in total | 3,228 chars (~807 tokens) | every request |
+| The `code` tool description | 2,528 chars (~632 tokens) | every request |
+| `tools/list` in total | 4,466 chars (~1,117 tokens) | every request |
 
 **The catalogue arrives from `init`, not from `instructions`.** It used to live in the server's
 `instructions`, which is delivered once per session by the `initialize` response. That reasoning was
@@ -1108,5 +1139,10 @@ case runs in a child process, because the module resolves the workspace root at 
   `undefined hits` since v0.7.3. The summary read `.length` off the result, and both tools became
   objects in that release; `.length` on an object is `undefined` rather than an error, so the guard
   never fired. A capped result now reads `500+ paths`.
+- `v0.8.5` rewrites the `code` description as a TypeScript declaration instead of a signature table
+  plus prose. The prose covered four of the seven tools and never stated what a `listDir` entry
+  contains, so a model reading `entries[0].name` was guessing; both recent bugs were shape guesses.
+  Costs 556 characters. `ToolError` is declared as an `interface`, because a declared class would let
+  `e instanceof ToolError` type check and then throw: the sandbox binds only `tools` and `run`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

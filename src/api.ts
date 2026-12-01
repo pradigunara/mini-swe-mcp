@@ -279,36 +279,53 @@ export type SandboxApi = ReturnType<typeof createApi>;
  * This lives next to the implementation so the two cannot drift: the `code`
  * tool's description is built from this string.
  *
- * Kept terse because this text is resent on every request. Two rounds of
- * trimming shaped it. The worked examples went first: each showed how to replace
- * a rejected shell idiom, and the `BAD_ARGUMENT` error already names that
- * replacement at the moment it is needed, which is cheaper and better timed.
- * Then the return shapes went: the model reads the object it gets back, so
- * `-> {path, startLine, content, totalLines}` was paying tokens to describe
- * something already in hand. What stays is what nothing else states: the
- * signatures, the error codes to branch on, and the two constraints that cause a
- * failed call if they are unknown.
+ * Kept terse because this text is resent on every request. The worked examples
+ * went first: each showed how to replace a rejected shell idiom, and the
+ * `BAD_ARGUMENT` error already names that replacement at the moment it is needed,
+ * which is cheaper and better timed.
+ *
+ * It is a TypeScript declaration rather than prose because the prose could not
+ * stay true. Two shipped bugs came from a model guessing a shape: `matches[].file`
+ * when every other tool said `path`, and a summary reading `.length` off a result
+ * that had become an object. The declaration states every shape once, and a wrong
+ * guess is now visible before the call rather than as `undefined` after it.
+ *
+ * Comments are reserved for what a type cannot say: that `run` has no shell, that
+ * `grep` is smart-case, that `glob` is top level only, and that a leading `!`
+ * excludes. `ToolError` is an interface, not a class, because the sandbox has no
+ * `ToolError` binding: a declared class would let `e instanceof ToolError` type
+ * check and then throw at runtime.
  */
-export const API_DOC = `\`tools\` holds the API and \`run\` is also a bare global. Paths are relative to the
-workspace root. Failures throw an Error with \`code\`: ESCAPES_ROOT, NOT_FOUND, NOT_A_FILE,
-NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
+export const API_DOC = `Paths are relative to the workspace root. \`run\` is also a bare global.
 
-  tools.readFile(path, {offset?, limit?})              tools.listDir(path?)
-  tools.writeFile(path, content)                       tools.glob(pattern, {path?, all?})
-  tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?, all?})
-  tools.run(command, {cwd?, timeout?})
+/** Thrown, not constructible in the sandbox. */
+interface ToolError extends Error {
+  code: "ESCAPES_ROOT" | "NOT_FOUND" | "NOT_A_FILE" | "NOT_A_DIRECTORY" | "IS_BINARY"
+      | "AMBIGUOUS_MATCH" | "NO_MATCH" | "BLOCKED" | "TIMEOUT" | "BAD_ARGUMENT";
+}
 
-Shapes, since a wrong guess returns \`undefined\`: \`glob\` {paths,truncated,ignored,hint?}, \`grep\`
-{matches,truncated,ignored} with match {path,line,text}, \`listDir\` {path,entries,truncated},
-\`run\` {code,output}. \`truncated\` = partial; \`ignored\` = .gitignore applied, \`all: true\`
-searches those too.
+declare const tools: {
+  /** UTF-8; offset/limit are 1-based lines. */
+  readFile(path: string, o?: { offset?: number; limit?: number }):
+    { path: string; startLine: number; content: string; totalLines: number };
+  listDir(path?: string):
+    { path: string; entries: { name: string; type: "dir" | "file"; size?: number }[]; truncated: boolean };
+  writeFile(path: string, content: string): { path: string; bytes: number };
+  editFile(path: string, old: string, new: string, o?: { replaceAll?: boolean }):
+    { path: string; replaced: number };
+  /** Standard glob: "*a*" is top level only, "**/*a*" is recursive. hint appears when the
+   *  result is empty but a recursive pattern would match. all:true searches ignored files. */
+  glob(pattern: string, o?: { path?: string; all?: boolean }):
+    { paths: string[]; truncated: boolean; ignored: boolean; hint?: string };
+  /** Smart case: all-lowercase matches any case, any uppercase is exact; ignoreCase forces it.
+   *  glob follows rg -g, so "*a*" matches the name at any depth, unlike glob above; it takes an
+   *  array, and a leading "!" excludes. */
+  grep(pattern: string, o?: { path?: string; glob?: string | string[]; ignoreCase?: boolean; fixed?: boolean; all?: boolean }):
+    { matches: { path: string; line: number; text: string }[]; truncated: boolean; ignored: boolean };
+  /** One command, no shell: no pipes, chaining, redirection, or globbing. Use cwd, not cd.
+   *  timeout is seconds, capped by the time left in this call. */
+  run(command: string, o?: { cwd?: string; timeout?: number; raw?: boolean }):
+    { code: number; output: string; timedOut: boolean; cwd: string; ms: number; argv: string[] };
+};
 
-\`glob\` is standard glob: \`*card*\` is top level only, \`**/card*\` is recursive, and an empty
-result carries \`hint\` when a recursive pattern would match.
-
-\`grep\` is smart-case: all-lowercase matches any case, uppercase is exact; \`ignoreCase\` forces
-either. \`run\` runs ONE command with no shell: no pipes, chaining, redirection, or globbing. Use
-\`cwd\` instead of \`cd\` and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
-capped by the time left in the \`code\` call. \`grep\`'s \`glob\` follows \`rg -g\`: with no slash
-it matches the file name at any depth, unlike \`glob\` above; it also takes an array, and a leading
-\`!\` excludes.`;
+truncated: partial result. ignored: .gitignore was applied.`;

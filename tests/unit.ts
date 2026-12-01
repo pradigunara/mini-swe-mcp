@@ -359,5 +359,49 @@ const escaped = await runCode(`
 `);
 check("documents that sandbox is not a boundary", escaped.ok, "worker has host access by design");
 
+// --- The description is a type declaration, so it must stay true ---
+// Two shipped bugs came from a model guessing a shape: `matches[].file` when every
+// other tool said `path`, and an activity summary reading `.length` off a result
+// that had become an object. The description now states every shape once, so this
+// compares it against what the tools actually return. A shape that changes without
+// the text changing fails here instead of in a caller's `undefined`.
+{
+  const { API_DOC } = await import("../src/api.ts");
+  writeFileSync(`${ROOT}/probe.txt`, "probe line\n");
+  const shapes = {
+    readFile: readFile("probe.txt"),
+    listDir: listDir("."),
+    glob: glob("*.ts"),
+    grep: grep("probe"),
+  } as Record<string, object>;
+  for (const [tool, result] of Object.entries(shapes)) {
+    for (const key of Object.keys(result)) {
+      check(`${tool} documents its "${key}" field`, API_DOC.includes(key), `missing from description`);
+    }
+  }
+  // The nested shapes are the ones a caller gets wrong, because a top-level field
+  // name looks right while the inner one does not.
+  const entry = listDir(".").entries[0];
+  if (entry) {
+    for (const key of Object.keys(entry)) {
+      check(`listDir documents an entry's "${key}"`, API_DOC.includes(key), "missing from description");
+    }
+  }
+  const hit = grep("probe").matches[0];
+  if (hit) {
+    for (const key of Object.keys(hit)) {
+      check(`grep documents a match's "${key}"`, API_DOC.includes(key), "missing from description");
+    }
+  }
+  // Every code a caller can branch on has to be named, or the branch is a guess.
+  for (const code of ["ESCAPES_ROOT", "NOT_FOUND", "NOT_A_FILE", "NOT_A_DIRECTORY", "IS_BINARY",
+    "AMBIGUOUS_MATCH", "NO_MATCH", "BLOCKED", "TIMEOUT", "BAD_ARGUMENT"]) {
+    check(`documents the ${code} code`, API_DOC.includes(code));
+  }
+  // A declared class would let `e instanceof ToolError` type check and then throw,
+  // because the sandbox binds only `tools` and `run`.
+  check("ToolError is an interface, not a class", API_DOC.includes("interface ToolError") && !API_DOC.includes("class ToolError"));
+}
+
 console.log(`\n${failures === 0 ? "ALL PASSED" : `${failures} FAILURE(S)`}`);
 process.exit(failures === 0 ? 0 : 1);
