@@ -324,7 +324,11 @@ export function grep(
   pattern: string,
   options: {
     path?: string;
-    glob?: string;
+    /**
+     * One filter, or several applied in order the way `rg -g` takes several.
+     * A leading `!` negates, and `\!` asks for a literal `!`.
+     */
+    glob?: string | string[];
     /**
      * Overrides the smart-case default. Omit it to get smart case, which is what
      * most searches want; pass `false` to force an exact case match.
@@ -354,17 +358,19 @@ export function grep(
   const smartCase = !/[A-Z]/.test(pattern);
   const ignoreCase = options.ignoreCase ?? smartCase;
   const regex = new RegExp(options.fixed ? escapeRegex(pattern) : pattern, ignoreCase ? "i" : "");
-  const matcher = options.glob ? new Bun.Glob(options.glob) : null;
   /**
-   * A glob with no slash filters by file name at any depth.
+   * The filters, in the order the caller wrote them.
    *
-   * This is what `rg -g '*.ts'` does, and it is what the caller means: the
-   * obvious way to write "TypeScript files" must not silently mean "TypeScript
-   * files directly in this one directory". Matching the whole relative path made
-   * `glob: "*.ts"` return nothing for a nested tree, and an empty result reads as
-   * "no matches" rather than as a filter mistake.
+   * A glob with no slash filters by file name at any depth, the way `rg -g
+   * '*.ts'` does: the obvious way to write "TypeScript files" must not silently
+   * mean "TypeScript files directly in this one directory". Matching the whole
+   * relative path made `glob: "*.ts"` return nothing for a nested tree, and an
+   * empty result reads as "no matches" rather than as a filter mistake.
+   *
+   * A slashed glob matches the path from the search root, again like ripgrep.
    */
-  const matchByName = options.glob !== undefined && !options.glob.includes("/");
+  const filters = toGlobFilters(options.glob);
+  const hasInclude = filters.some((filter) => !filter.negated);
 
   const hits: GrepHit[] = [];
   // Set only when the cap actually stopped the search, so an exact-boundary result
@@ -379,8 +385,10 @@ export function grep(
     // binary sniff, so every file in the tree was read in full and then thrown
     // away: on a 114 MB repository, 97.7% of the bytes read belonged to files
     // the glob rejected. The check is pure string work, so it belongs first.
-    const name = path.basename(full);
-    if (matcher && !matcher.match(matchByName ? name : path.relative(base, full))) return true;
+    if (filters.length > 0) {
+      const passes = accepts(filters, path.basename(full), path.relative(base, full), hasInclude);
+      if (!passes) return true;
+    }
 
     // One read, not two. The binary sniff used to read the whole file and the
     // match loop read it again. `lstat` keeps a symlink out of the results, which
@@ -432,4 +440,55 @@ export function grep(
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** One compiled glob filter, with the two decisions ripgrep makes per pattern. */
+type GlobFilter = { matcher: Bun.Glob; byName: boolean; negated: boolean };
+
+/**
+ * Compile `glob` into ordered filters, mirroring `rg -g`.
+ *
+ * A leading `!` negates. `\!` asks for a literal `!`, so a file really named
+ * `!important.md` stays reachable. Everything else passes through untouched,
+ * including a `!` that is not in first position.
+ *
+ * `Bun.Glob` negates a leading `!` by itself, which would fight the ordered
+ * decision in `accepts`, so a negated pattern has the bang stripped here and the
+ * ordering takes over. A `\!` escape is left intact, because `Bun.Glob` already
+ * reads it as a literal bang and stripping it would leave `bang.ts`, which does
+ * not match `!bang.ts`.
+ */
+function toGlobFilters(glob: string | string[] | undefined): GlobFilter[] {
+  if (glob === undefined) return [];
+  return (Array.isArray(glob) ? glob : [glob]).map((raw) => {
+    const negated = raw.startsWith("!") && !raw.startsWith("\\!");
+    const body = negated ? raw.slice(1) : raw;
+    // The slash test looks at the pattern with the escape removed, so `\!dir/x`
+    // is still recognised as a path pattern.
+    const plain = raw.startsWith("\\!") ? raw.slice(1) : body;
+    return { matcher: new Bun.Glob(body), byName: !plain.includes("/"), negated };
+  });
+}
+
+/**
+ * Decide whether one file passes the filters.
+ *
+ * The last filter that matches decides, so a later include rescues a file an
+ * earlier negation removed, and the reverse. When nothing matches, the answer
+ * depends on what kind of filter was given: a list containing an include means
+ * "only these", so an unmatched file is out, while a list of nothing but
+ * negations means "everything except these", so an unmatched file is in. That is
+ * what makes `-g '!*.ts'` on its own a usable search.
+ */
+function accepts(
+  filters: GlobFilter[],
+  name: string,
+  relativePath: string,
+  hasInclude: boolean,
+): boolean {
+  let decision: boolean | undefined;
+  for (const filter of filters) {
+    if (filter.matcher.match(filter.byName ? name : relativePath)) decision = !filter.negated;
+  }
+  return decision ?? !hasInclude;
 }

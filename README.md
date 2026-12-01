@@ -319,6 +319,30 @@ The hint costs one extra scan, paid only when the result is already empty, and i
 result that is not empty. `grep`'s `glob` filter deliberately differs: it follows `rg -g`, where a
 slashless pattern matches the file name at any depth.
 
+**`grep`'s `glob` takes several patterns, and a leading `!` excludes.** The form is ripgrep's:
+
+```js
+await tools.grep("needle", { glob: ["*.ts", "!lib/*"] });   // TypeScript, minus lib/
+await tools.grep("needle", { glob: "!*.ts" });              // everything that is not TypeScript
+```
+
+Two rules, both taken from `rg -g` and verified against it case by case:
+
+- **The last pattern that matches decides.** So `["*.ts", "!lib/*"]` removes `lib/`, while
+  `["!lib/*", "*.ts"]` puts it back, because the include is now last. Reversing the list is a real
+  behavior change, not a cosmetic one.
+- **A list with no include means "everything except".** `"!*.ts"` alone is a usable search; a lone
+  negation restricts nothing, it excludes. Without this, a single negated pattern would match
+  nothing at all.
+
+Each pattern keeps the slashless rule from above, decided per pattern: `*.ts` matches the file name
+at any depth, while `!lib/*` has a slash and so matches the path from the search root. That is why
+`!deep/*` excludes nothing on a tree where `deep/` sits under `src/`, and `!**/deep/*` reaches it.
+
+`\!` is how you ask for a file whose name really starts with `!`. This matters more than it looks:
+`Bun.Glob` has its own leading-`!` negation, so an escaped bang has to survive into it as an escape.
+Passing the stripped pattern through instead made `\!bang.ts` match every file in the tree.
+
 **Every path field is named `path`.** A `grep` match is `{path, line, text}`; it was `{file, line,
 text}` until a model wrote `m.path` from the pattern the other five tools follow and got `undefined`,
 which JSON renders as `null` with no error — `[...new Set(matches.map(m => m.path))]` returned
@@ -1069,5 +1093,8 @@ case runs in a child process, because the module resolves the workspace root at 
   does not exist": reported as `[]` while four files matched `**/*cards*`. The hint costs one extra
   scan, paid only when the result is already empty, and changes no non-empty result. `glob`'s
   semantics are unchanged; `grep`'s `glob` filter still follows `rg -g` and matches at any depth.
+- `v0.8.3` lets `grep`'s `glob` take an array with `!` negation, the way `rg -g` does. The last
+  matching pattern wins, and a list with no include means "everything except". Existing single-string
+  calls are unaffected.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

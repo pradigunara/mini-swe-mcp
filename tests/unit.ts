@@ -178,6 +178,48 @@ check("a slashed glob still matches on the path", anchored.matches.length >= 1, 
 const wrongType = grep("console\\.log", { glob: "*.md" });
 check("a non-matching glob still filters", wrongType.matches.length === 0, JSON.stringify(wrongType));
 
+// `glob` takes several patterns and a leading `!` negates, the way `rg -g` does.
+// The last pattern that matches decides, so a later include can rescue a file an
+// earlier negation removed, and the reverse. Every case below was checked against
+// ripgrep 13 on the same tree.
+const filters = `${ROOT}/filters`;
+mkdirSync(`${filters}/lib`, { recursive: true });
+mkdirSync(`${filters}/src/deep`, { recursive: true });
+for (const file of ["top.ts", "lib/x.ts", "src/deep/low.ts", "!bang.ts", "readme.md"]) {
+  writeFileSync(`${filters}/${file}`, "needle\n");
+}
+const filtered = (pattern: string | string[]) =>
+  JSON.stringify(
+    [...new Set(grep("needle", { path: filters, glob: pattern }).matches.map((m) => m.path))].sort(),
+  );
+// Paths come back relative to the workspace root, not to `path`, so the fixture
+// directory is part of every expectation.
+const TS = '["filters/!bang.ts","filters/lib/x.ts","filters/src/deep/low.ts","filters/top.ts"]';
+check("a bare glob matches at any depth in the fixture", filtered("*.ts") === TS, filtered("*.ts"));
+check("a lone negation excludes, not restricts", filtered("!*.ts") === '["filters/readme.md"]', filtered("!*.ts"));
+check(
+  "an include followed by a negation removes",
+  filtered(["*.ts", "!lib/*"]) === '["filters/!bang.ts","filters/src/deep/low.ts","filters/top.ts"]',
+  filtered(["*.ts", "!lib/*"]),
+);
+// Order matters: swapping the two puts the include last, so it wins and the
+// excluded directory comes back. A model that reverses its patterns silently gets
+// a different result, so the behaviour has to be the documented one.
+check("reversing the order puts the include last", filtered(["!lib/*", "*.ts"]) === TS, filtered(["!lib/*", "*.ts"]));
+check("a later negation wins", filtered(["*.ts", "!*.ts"]) === "[]", filtered(["*.ts", "!*.ts"]));
+check("a later include wins", filtered(["!*.ts", "*.ts"]) === TS, filtered(["!*.ts", "*.ts"]));
+// A slashed negation is anchored at the search root, so `!deep/*` excludes
+// nothing here while the recursive form reaches the nested directory.
+check("a slashed negation is root-anchored", filtered(["!deep/*"]).includes("src/deep/low.ts"), filtered(["!deep/*"]));
+check(
+  "a recursive negation reaches any depth",
+  !filtered(["!**/deep/*"]).includes("src/deep/low.ts"),
+  filtered(["!**/deep/*"]),
+);
+// `\!` keeps a file whose name really starts with `!` reachable. Bun.Glob reads
+// a leading `!` as its own negation, so the escape has to survive into it.
+check("an escaped bang is a literal", filtered("\\!bang.ts") === '["filters/!bang.ts"]', filtered("\\!bang.ts"));
+
 // A capped result must say it is partial. Before this, 600 files reported exactly
 // 500 paths and 500 hits with nothing to distinguish that from a real total, and
 // an agent that counted results would have worked from a silent lie.

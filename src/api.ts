@@ -290,4 +290,5 @@ result carries \`hint\` when a recursive pattern would match.
 either. \`run\` runs ONE command with no shell: no pipes, chaining, redirection, or globbing. Use
 \`cwd\` instead of \`cd\` and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
 capped by the time left in the \`code\` call. \`grep\`'s \`glob\` follows \`rg -g\`: with no slash
-it matches the file name at any depth, unlike \`glob\` above.`;
+it matches the file name at any depth, unlike \`glob\` above; it also takes an array, and a leading
+\`!\` excludes.`;
