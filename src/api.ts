@@ -18,6 +18,26 @@ function errorCode(error: unknown): string {
 }
 
 /**
+ * A result count, or nothing at all when the shape is not what was expected.
+ *
+ * `glob` and `grep` returned bare arrays when this switch was written, and the
+ * summary read `.length` off them. Both became `{paths, ...}` and
+ * `{matches, ...}` so they could report truncation, and `.length` on an object
+ * is `undefined` rather than an error: the `try` around this switch never fired,
+ * and every activity line read "undefined paths" for two releases.
+ *
+ * So the count is read from the field, and a missing field returns an empty
+ * string. A blank column is a visible gap; "undefined" is a bug the viewer has
+ * to interpret.
+ */
+function count(value: unknown, noun: string, truncated: unknown): string {
+  if (!Array.isArray(value)) return "";
+  // `500+` says the cap was hit, which is the one thing a caller must know
+  // before trusting a count as the total.
+  return `${value.length}${truncated === true ? "+" : ""} ${noun}`;
+}
+
+/**
  * A compact outcome per tool, sized for one screen line.
  *
  * Generic `JSON.stringify` length would be uniform but meaningless: "1.2k" says
@@ -39,9 +59,9 @@ function summarise(tool: string, value: unknown): string {
       case "listDir":
         return `${(record.entries as unknown[]).length} entries`;
       case "glob":
-        return `${(value as unknown[]).length} paths`;
+        return count(record.paths, "paths", record.truncated);
       case "grep":
-        return `${(value as unknown[]).length} hits`;
+        return count(record.matches, "hits", record.truncated);
       case "run":
         return record.timedOut ? `exit ${record.code} timeout` : `exit ${record.code}`;
       default:

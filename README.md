@@ -343,6 +343,14 @@ at any depth, while `!lib/*` has a slash and so matches the path from the search
 `Bun.Glob` has its own leading-`!` negation, so an escaped bang has to survive into it as an escape.
 Passing the stripped pattern through instead made `\!bang.ts` match every file in the tree.
 
+**The activity line is part of the API.** Every tool call emits an event with a `detail` sized for one
+screen line: `16579 ch`, `42 entries`, `246 hits`, `exit 0`. That line is read by a human scanning a
+run, so it must never print a value the code did not compute. `glob` and `grep` printed
+`undefined paths` and `undefined hits` for two releases, because the summary read `.length` off a
+result that had become an object. `.length` on an object is `undefined`, not an error, so the `try`
+around the switch never fired. A summary now returns an empty string rather than a made-up one, and a
+test asserts no `detail` in the log contains the word `undefined`.
+
 **Every path field is named `path`.** A `grep` match is `{path, line, text}`; it was `{file, line,
 text}` until a model wrote `m.path` from the pattern the other five tools follow and got `undefined`,
 which JSON renders as `null` with no error — `[...new Set(matches.map(m => m.path))]` returned
@@ -1096,5 +1104,9 @@ case runs in a child process, because the module resolves the workspace root at 
 - `v0.8.3` lets `grep`'s `glob` take an array with `!` negation, the way `rg -g` does. The last
   matching pattern wins, and a list with no include means "everything except". Existing single-string
   calls are unaffected.
+- `v0.8.4` fixes the activity line for `glob` and `grep`, which read `undefined paths` and
+  `undefined hits` since v0.7.3. The summary read `.length` off the result, and both tools became
+  objects in that release; `.length` on an object is `undefined` rather than an error, so the guard
+  never fired. A capped result now reads `500+ paths`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

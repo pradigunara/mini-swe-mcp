@@ -73,6 +73,24 @@ function readEvents(path: string): Array<Record<string, unknown>> {
 
   const command = events.find((event) => event.tool === "run");
   check("run reports an exit code", command?.detail === "exit 0", String(command?.detail));
+
+  // `glob` and `grep` return objects, not the bare arrays they returned when the
+  // summary was written. Reading `.length` off the object gave `undefined`, and
+  // every activity line in the viewer read "undefined paths" for two releases.
+  const globDetail = events.find((event) => event.tool === "glob");
+  check("glob reports a path count", globDetail?.detail === "1 paths", String(globDetail?.detail));
+  const grepDetail = events.find((event) => event.tool === "grep");
+  check("grep reports a hit count", grepDetail?.detail === "1 hits", String(grepDetail?.detail));
+
+  // The guard for the whole class: a summary is for a human reading one line, so
+  // it must never contain the word `undefined`. That is what a shape change looks
+  // like when it is not caught here.
+  const withDetail = events.filter((event) => typeof event.detail === "string" && event.detail !== "");
+  check(
+    "no summary says undefined",
+    withDetail.every((event) => !(event.detail as string).includes("undefined")),
+    JSON.stringify(withDetail.map((event) => `${event.tool}=${event.detail}`)),
+  );
 }
 
 // --- 2. A failing tool is reported as a failure, and still throws to the caller ---
