@@ -148,14 +148,12 @@ export function createServer(): McpServer {
     {
       description:
         "Run JavaScript with the workspace API in scope. Loops and composition work; `return` a " +
-        "value to get it back.\n\n" +
-        "Call `init` once at session start for AGENTS.md files, the workspace layout, git status, " +
-        "and skills.\n\n" +
+        "value to get it back. Call `init` once at session start for AGENTS.md files, the " +
+        "workspace layout, git status, and skills.\n\n" +
         // The block tags are self-describing, so only the two pointer conventions
         // are stated: a model cannot infer those from the output.
-        "The result may carry `<logs>`, `<ref id=\"@@1\">` for text lifted out of it, and " +
-        "`<agents path>` for an AGENTS.md of a directory you touched. A lifted field holds " +
-        "`$ref::@@1`; a read of an AGENTS.md returns `$agents::<path>`.\n\n" +
+        "After the frame may come `<ref id=\"@@1\">` (lifted text; the field holds `$ref::@@1`) and " +
+        "`<agents path>` (an AGENTS.md you touched; readFile returns `$agents::<path>`).\n\n" +
         API_DOC +
         "\n\nBefore each call write one short sentence ending in \"...\", because the call itself " +
         "shows as a collapsed chip.",

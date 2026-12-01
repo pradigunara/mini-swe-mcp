@@ -37,7 +37,14 @@ const ALWAYS_SKIP = new Set([".git"]);
 const HEURISTIC_SKIP = new Set([...ALWAYS_SKIP, "node_modules", ".venv", "__pycache__", "dist", "build"]);
 
 export type DirEntry = { name: string; type: "dir" | "file"; size?: number };
-export type GrepHit = { file: string; line: number; text: string };
+/**
+ * A grep match. The path field is `path`, not `file`, because every other tool
+ * in this API names it `path` (`readFile`, `writeFile`, `listDir`, `glob`). It was
+ * `file` until a model wrote `m.path` from that pattern and got `undefined`, which
+ * JSON renders as `null` with no error: `[...new Set(matches.map(m => m.path))]`
+ * returned `[null]` instead of the files.
+ */
+export type GrepHit = { path: string; line: number; text: string };
 
 /** A file is treated as binary when its first 8 KiB contain a NUL byte. */
 const BINARY_SNIFF_BYTES = 8_192;
@@ -283,6 +290,10 @@ export function grep(
   options: {
     path?: string;
     glob?: string;
+    /**
+     * Overrides the smart-case default. Omit it to get smart case, which is what
+     * most searches want; pass `false` to force an exact case match.
+     */
     ignoreCase?: boolean;
     fixed?: boolean;
     /** Search ignored files too, the way `rg --no-ignore` does. */
@@ -291,7 +302,23 @@ export function grep(
 ): GrepResult {
   const base = confine(options.path ?? ".");
 
-  const regex = new RegExp(options.fixed ? escapeRegex(pattern) : pattern, options.ignoreCase ? "i" : "");
+  /**
+   * Smart case, the way `rg -S` works: an all-lowercase pattern matches any case,
+   * and any uppercase letter in the pattern makes it exact.
+   *
+   * The default used to be case-sensitive, matching `rg` and `grep`. That reads as
+   * a silent miss: on this repository `cardpack` returned 85 lines case-sensitively
+   * and 141 case-insensitively, and a model that wrote it in lowercase had no way
+   * to tell it had seen 40% fewer matches than exist. Uppercase still means exact,
+   * which matters in TypeScript, where `cardpack` and `CardPack` are different
+   * identifiers.
+   *
+   * The test runs on the pattern as written, before `fixed` escapes it, so an
+   * escaped metacharacter cannot look like an uppercase letter.
+   */
+  const smartCase = !/[A-Z]/.test(pattern);
+  const ignoreCase = options.ignoreCase ?? smartCase;
+  const regex = new RegExp(options.fixed ? escapeRegex(pattern) : pattern, ignoreCase ? "i" : "");
   const matcher = options.glob ? new Bun.Glob(options.glob) : null;
   /**
    * A glob with no slash filters by file name at any depth.
@@ -341,7 +368,7 @@ export function grep(
         truncated = true;
         return false;
       }
-      hits.push({ file: relative(full), line: index + 1, text: lines[index] ?? "" });
+      hits.push({ path: relative(full), line: index + 1, text: lines[index] ?? "" });
     }
     return true;
   };

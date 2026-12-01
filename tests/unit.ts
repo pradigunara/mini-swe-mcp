@@ -142,10 +142,28 @@ check("globs recursively", matched.paths.some((p) => p.includes("deep/new/thing.
 check("a complete glob is not truncated", matched.truncated === false, JSON.stringify(matched));
 
 const hits = grep("console\\.log", {});
-check("greps across subdirs", hits.matches.some((h) => h.file.includes("sub/app.ts")), JSON.stringify(hits));
+check("greps across subdirs", hits.matches.some((h) => h.path.includes("sub/app.ts")), JSON.stringify(hits));
 check("a complete grep is not truncated", hits.truncated === false, JSON.stringify(hits));
 const fixedHits = grep("console.log(x)", { fixed: true });
 check("greps literally when fixed", fixedHits.matches.length === 1, JSON.stringify(fixedHits));
+
+// Smart case, the way `rg -S` works. The default used to be case-sensitive, which
+// reads as a silent miss: a lowercase pattern matched only lowercase occurrences,
+// and nothing distinguished that from "no matches". Uppercase in the pattern still
+// means exact, which matters where `cardpack` and `CardPack` are different names.
+writeFileSync(`${ROOT}/case.txt`, "CardPack\ncardpack\nCARDPACK\n");
+const smartLower = grep("cardpack", { path: `${ROOT}/case.txt` });
+check("a lowercase pattern ignores case", smartLower.matches.length === 3, JSON.stringify(smartLower.matches));
+const smartUpper = grep("CardPack", { path: `${ROOT}/case.txt` });
+check("an uppercase pattern is exact", smartUpper.matches.length === 1, JSON.stringify(smartUpper.matches));
+const forcedSensitive = grep("cardpack", { path: `${ROOT}/case.txt`, ignoreCase: false });
+check("ignoreCase:false forces exact", forcedSensitive.matches.length === 1, JSON.stringify(forcedSensitive.matches));
+const forcedInsensitive = grep("CARDPACK", { path: `${ROOT}/case.txt`, ignoreCase: true });
+check("ignoreCase:true forces any case", forcedInsensitive.matches.length === 3, JSON.stringify(forcedInsensitive.matches));
+// A regex containing an uppercase class counts as having uppercase, so it stays
+// exact: `[A-Z]ARDPACK` matches only `CARDPACK`, not `CardPack`.
+const upperClass = grep("[A-Z]ARDPACK", { path: `${ROOT}/case.txt` });
+check("a pattern with uppercase stays exact", upperClass.matches.length === 1, JSON.stringify(upperClass.matches));
 
 // A glob with no slash filters by file name at any depth, the way `rg -g '*.ts'`
 // does. Matching it against the whole relative path meant `*.ts` only matched
@@ -188,15 +206,15 @@ const gitInit = Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: repo, stdout: "
 check("test repo initialised", gitInit.exitCode === 0, `exit=${gitInit.exitCode}`);
 
 const defaultSearch = grep("needle", { path: repo });
-check("skips an ignored directory", !defaultSearch.matches.some((h) => h.file.includes(".scratch")), JSON.stringify(defaultSearch.matches));
-check("keeps tracked files", defaultSearch.matches.some((h) => h.file.includes("src/keep.ts")), JSON.stringify(defaultSearch.matches));
+check("skips an ignored directory", !defaultSearch.matches.some((h) => h.path.includes(".scratch")), JSON.stringify(defaultSearch.matches));
+check("keeps tracked files", defaultSearch.matches.some((h) => h.path.includes("src/keep.ts")), JSON.stringify(defaultSearch.matches));
 // An untracked but not ignored file is still searchable, which is the difference
 // between "respects gitignore" and "only searches committed files".
-check("keeps untracked files", defaultSearch.matches.some((h) => h.file.includes("untracked.ts")), JSON.stringify(defaultSearch.matches));
+check("keeps untracked files", defaultSearch.matches.some((h) => h.path.includes("untracked.ts")), JSON.stringify(defaultSearch.matches));
 
 const allSearch = grep("needle", { path: repo, all: true });
-check("all:true finds ignored files", allSearch.matches.some((h) => h.file.includes(".scratch/hidden.ts")), JSON.stringify(allSearch.matches));
-check("all:true still finds the rest", allSearch.matches.some((h) => h.file.includes("src/keep.ts")), JSON.stringify(allSearch.matches));
+check("all:true finds ignored files", allSearch.matches.some((h) => h.path.includes(".scratch/hidden.ts")), JSON.stringify(allSearch.matches));
+check("all:true still finds the rest", allSearch.matches.some((h) => h.path.includes("src/keep.ts")), JSON.stringify(allSearch.matches));
 
 // `glob` must agree with `grep`, or the two tools in one API disagree about which
 // files exist. Bun's glob does not read .gitignore, so this needed the same
@@ -212,8 +230,8 @@ check("glob all:true lists ignored paths", globAll.paths.some((p) => p.includes(
 check(
   "glob and grep agree on the file set",
   JSON.stringify(globDefault.paths.sort()) ===
-    JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.file))].sort()),
-  `glob=${JSON.stringify(globDefault.paths)} grep=${JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.file))])}`,
+    JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.path))].sort()),
+  `glob=${JSON.stringify(globDefault.paths)} grep=${JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.path))])}`,
 );
 
 // The result says when ignore rules were applied, so a model that suspects a

@@ -281,12 +281,33 @@ with a slash is matched against the path relative to `path`. Before this, `*.ts`
 the whole relative path, which only matched files directly inside `path` and returned nothing for a
 nested tree — an empty result that read as "no matches" rather than as a filter mistake.
 
+### `grep` is smart-case
+
+An all-lowercase pattern matches any case; any uppercase letter in the pattern makes it exact. This is
+`rg -S`, and it is the default here for one reason: a case-sensitive miss is indistinguishable from
+"no matches". Measured on `lucia`, `.ts` files only:
+
+| Pattern | Lines |
+| --- | --- |
+| `cardpack`, smart case | 141 |
+| `CardPack`, smart case | 47 |
+| `cardpack`, `ignoreCase: false` | 85 |
+
+A model writing `cardpack` in lowercase saw 85 of the 141 lines that exist, with nothing to say it had
+missed 40%. Uppercase still means exact, which matters in TypeScript where `cardpack` and `CardPack`
+are different identifiers. `ignoreCase` overrides both ways when the guess is wrong.
+
 **`glob` and `grep` return an object, and say when they stopped early.** `glob` gives
 `{paths, truncated, ignored}`, `grep` gives `{matches, truncated, ignored}`, matching `listDir`'s
 `{path, entries, truncated}`. The cap is 500 for all three. It used to be a bare array, which cannot
 carry the flag: `JSON.stringify` drops extra properties on an array, so a `truncated` attached to one
 is invisible to the client. A 600-file directory reported exactly 500 paths and 500 hits, with nothing
 to distinguish that from a real total.
+
+**Every path field is named `path`.** A `grep` match is `{path, line, text}`; it was `{file, line,
+text}` until a model wrote `m.path` from the pattern the other five tools follow and got `undefined`,
+which JSON renders as `null` with no error — `[...new Set(matches.map(m => m.path))]` returned
+`[null]` instead of the file list.
 
 **Behaviour change:** `for (const f of tools.glob(...))` is now `for (const f of
 tools.glob(...).paths)`, and `grep(...).length` is now `grep(...).matches.length`.
@@ -329,7 +350,9 @@ tools.glob("**/*.ts", { path: "src" })          // same file set as grep
 ```
 
 Both return `ignored: true` when the rules were applied, so a model that suspects a missing file knows
-to retry with `all: true` instead of concluding the file is absent. Three deliberate exceptions:
+to retry with `all: true` instead of concluding the file is absent. `listDir` is deliberately not
+filtered: it is a literal listing, like `ls`, and it is the escape hatch for browsing an ignored
+directory before searching inside it. Three deliberate exceptions:
 
 - **An explicit `path` wins.** `grep("x", { path: "build" })` searches `build` even when `build/` is
   ignored, because the caller pointed at that directory on purpose. That case is detected from the
@@ -452,14 +475,14 @@ Pretty-printed JSON is never used. It is the most expensive option and the inden
 nothing, so dropping it alone accounts for much of the saving. A scalar result is not encoded at all:
 a string comes back verbatim inside the frame, labelled `format="text"`.
 
-JSON repeats every key on every row, so a grep result of 100 hits writes `"file"`, `"line"`, and
+JSON repeats every key on every row, so a grep result of 100 hits writes `"path"`, `"line"`, and
 `"text"` 100 times. A uniform array of flat objects is therefore written as a header plus rows:
 
 ```js
 // returned
-[{ file: "src/a.ts", line: 1, text: "alpha" }, { file: "src/b.ts", line: 2, text: "beta" }, ...]
+[{ path: "src/a.ts", line: 1, text: "alpha" }, { path: "src/b.ts", line: 2, text: "beta" }, ...]
 // encoded
-{"fields":["file","line","text"],"rows":[["src/a.ts",1,"alpha"],["src/b.ts",2,"beta"],...]}
+{"fields":["path","line","text"],"rows":[["src/a.ts",1,"alpha"],["src/b.ts",2,"beta"],...]}
 ```
 
 Each row is in `fields` order, and the shape is still valid JSON, so `JSON.parse` reads it. To get the
@@ -1019,5 +1042,12 @@ case runs in a child process, because the module resolves the workspace root at 
   inside an ignored directory is still searched, since the caller pointed at it on purpose.
   **Behaviour change:** a file that is gitignored no longer appears in `glob` or `grep` output unless
   you pass `all: true`.
+- `v0.8.1` renames the `grep` match field from `file` to `path`, so every tool in the API names it the
+  same way. A model wrote `matches.map(m => m.path)` from that pattern and got `undefined`, which JSON
+  renders as `null` with no error: the result was `[null]` instead of the file list. `grep` also
+  becomes smart-case: an all-lowercase pattern matches any case, an uppercase one stays exact, and
+  `ignoreCase` forces either. A lowercase `cardpack` matched 85 lines where 141 exist, and nothing
+  distinguished that from "no matches". **Behaviour change:** `grep(...).matches[i].file` is now
+  `.path`, and a lowercase pattern matches more than it used to.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.
