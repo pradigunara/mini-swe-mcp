@@ -299,7 +299,7 @@ knows into a summary. Set `TINYSWE_MCP_RTK=1` to route `run` through it:
 It is off by default and never auto-detected, even when `rtk` is on `PATH`. A server that silently
 changed command output because an unrelated binary happened to be installed would be a surprise.
 
-Only commands with a filter are wrapped, so the flag means what it says:
+Only programs with a filter are wrapped, so an unfiltered program costs nothing:
 
 | Command | Wrapped | Output |
 | --- | --- | --- |
@@ -308,15 +308,42 @@ Only commands with a filter are wrapped, so the flag means what it says:
 | `ls -la` | yes | 1,899 -> 570 bytes |
 | `grep -rn`, `bun run test` | no | unchanged (measured as a no-op) |
 
-A wrapped result carries `rtk: true`, so the model can tell a summary from verbatim output. Pass
-`raw: true` to get the original:
+The decision is per **program**, not per command, and that limit is worth knowing. rtk has no filter
+for many subcommands of the programs it does filter, so a wrapped command can come back unchanged.
+Measured on the same tree:
+
+| Command | Wrapped vs raw |
+| --- | --- |
+| `git status` | 131 vs 509 bytes, filtered |
+| `git log -n 20` | 1,448 vs 3,462 bytes, filtered |
+| `git rev-parse HEAD` | 41 vs 41 bytes, unchanged |
+
+The result does not say which happened. An earlier version added an `rtk: true` field, but it marked
+"this went through rtk" while reading as "this was compressed", so it was set on byte-identical
+output. It is gone rather than reworded: a flag that cannot be made exact is worse than no flag.
+
+Pass `raw: true` to skip rtk and get the original:
 
 ```js
-const full = await run("git log -n 20", { raw: true });   // rtk: undefined
+const full = await run("git log -n 20", { raw: true });
 ```
 
 `rtk` is refused as `argv[0]`, because it takes a program as its argument and would put the real
 program past the validation check. `raw: true` is the supported way to bypass filtering.
+
+**The model is told about this only when it applies.** The hint lives in `init`, not in the `code`
+tool description, and it is absent unless rtk is both enabled and installed:
+
+```text
+# Command output
+Output from commands rtk has a filter for (git, ls, wc, find, and similar) may be a summary rather
+than everything the command printed. Pass run(cmd, {raw: true}) when you need it verbatim.
+```
+
+The tool description is resent on every request, so a note there would cost tokens in every session
+including the ones that never enable rtk. `init` is called once per session, which is the right
+lifetime for a fact that does not change. Removing that note from the description also cut it by 355
+bytes, about 89 tokens, on every request in every mode.
 
 Expect a limited gain. Most of this project's traffic is `bun` and `grep`, which rtk does not filter.
 The saving is real on `git` and directory listings, and small commands pay a few milliseconds for
@@ -822,9 +849,17 @@ case runs in a child process, because the module resolves the workspace root at 
 - `v0.7.0` closes a wrapper bypass and adds optional `rtk` filtering. `rtk bash -c '...'` executed a
   shell while `bash -c '...'` was refused, because the guard only checked `argv[0]`; the whole wrapper
   class is now refused. `TINYSWE_MCP_RTK=1` routes `run` through `rtk`, which summarises the output of
-  the commands it filters, and a wrapped result carries `rtk: true` with `raw: true` to bypass it.
-  Filtering is narrow on purpose: only commands with a measured filter are wrapped, and `bun`, `grep`,
-  and `rg` were measured as no-ops. **Behaviour change:** `run("rtk ...")`, `run("timeout ...")`, and
-  similar wrapper invocations are now `BLOCKED`. Use `run(cmd, {timeout})` instead of `timeout`.
+  the commands it filters, and `raw: true` skips it. The hint for this is delivered by `init` only
+  when rtk is enabled and installed, so a session that does not use it is never told about it.
+  Filtering is narrow on purpose: only commands with a measured filter are wrapped, and `bun`,
+  `grep`, and `rg` were measured as no-ops. **Behaviour change:** `run("rtk ...")`, `run("timeout
+  ...")`, and similar wrapper invocations are now `BLOCKED`. Use `run(cmd, {timeout})` instead of
+  `timeout`.
+- `v0.7.1` corrects `v0.7.0`'s rtk reporting. That version put `rtk: true` on every wrapped result,
+  which read as "this was compressed" but only meant "this went through rtk", so it appeared on
+  byte-identical output such as `git rev-parse HEAD`. The field is removed rather than reworded,
+  because rtk exposes no per-invocation signal that would make it exact. The hint that filtering is
+  on now lives in `init` and only when rtk is enabled and installed, which also cut 355 bytes from
+  the `code` description on every request. Pin `v0.7.1` or later.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

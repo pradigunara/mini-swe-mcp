@@ -17,7 +17,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { runCommand } from "./command.ts";
+import { rtkActive, runCommand } from "./command.ts";
 import { listSkills, type SkillMeta } from "./skills.ts";
 import { ToolError, confine, rootSource, workspaceRoot } from "./workspace.ts";
 
@@ -282,6 +282,20 @@ export async function renderInit(): Promise<{ text: string; paths: string[] }> {
   if (listing.more) lines.push(`- ... ${listing.more} more entr${listing.more === 1 ? "y" : "ies"}`);
 
   lines.push("", "# Git status", ...(await gitSummary()));
+
+  // Only when rtk will actually run. It is off by default, and the model has no
+  // use for a `raw` escape it never needs, so saying nothing is the honest
+  // default. This is here rather than in the tool description because that
+  // description is resent on every request and this is a per-session fact.
+  if (rtkActive()) {
+    lines.push(
+      "",
+      "# Command output",
+      "Output from commands rtk has a filter for (git, ls, wc, find, and similar) may be a " +
+        "summary rather than everything the command printed. Pass run(cmd, {raw: true}) when " +
+        "you need it verbatim. rtk itself is refused as a command, so `raw` is the only way.",
+    );
+  }
 
   if (notes.length) {
     lines.push("", "# Notes");

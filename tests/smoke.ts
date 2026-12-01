@@ -73,6 +73,13 @@ if (!initText.includes("# Skills") || !initText.includes("small-prs")) {
 }
 console.log(`[instructions point at init] yes`);
 console.log(`[init carries the catalogue] yes`);
+// rtk is off here, so the model must not be told about it at all. The hint lives
+// in `init` rather than the tool description precisely so it costs nothing when
+// the feature is unused.
+if (initText.includes("Command output")) {
+  throw new Error("init mentions rtk filtering while rtk is disabled");
+}
+console.log(`[init stays silent about rtk] yes`);
 
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {
   const result = await client.callTool({ name, arguments: toolArgs });
@@ -179,29 +186,49 @@ if (Bun.which("rtk")) {
       .map((part) => part.text ?? "")
       .join("\n");
 
-  // Exit code must survive the wrapper, or every `if (r.code === 0)` breaks.
-  const ok = await ask(`const r = await run("ls"); return { rtk: r.rtk ?? false, code: r.code };`);
-  console.log(`\n[rtk wraps a filtered command] ${ok.includes('"rtk":true') ? "yes" : "NO"}`);
-  if (!ok.includes('"rtk":true') || !ok.includes('"code":0')) {
-    throw new Error(`rtk did not pass through cleanly: ${ok}`);
+  // The hint that filtering is on belongs in `init`, which is per session, not in
+  // the tool description, which is resent on every request.
+  const rtkInit = (
+    (await wrapped.callTool({ name: "init", arguments: {} })).content as Array<{ text?: string }>
+  )
+    .map((part) => part.text ?? "")
+    .join("\n");
+  console.log(`[init announces rtk when active] ${rtkInit.includes("Command output") ? "yes" : "NO"}`);
+  if (!rtkInit.includes("Command output") || !rtkInit.includes("{raw: true}")) {
+    throw new Error("init does not tell the model how to bypass rtk");
   }
-  // A command rtk has no filter for must not be wrapped: the flag would be a
-  // lie, and the startup cost would be paid for nothing.
-  const plain = await ask(`const r = await run("echo hello"); return { rtk: r.rtk ?? false, out: r.output.trim() };`);
-  console.log(`[leaves unfiltered commands alone] ${plain.includes('"rtk":false') && plain.includes("hello") ? "yes" : "NO"}`);
-  if (!plain.includes('"rtk":false') || !plain.includes("hello")) {
-    throw new Error(`unfiltered command was wrapped anyway: ${plain}`);
+
+  // Wrapping is proved by the output itself, not by a marker field. An earlier
+  // version returned `rtk: true`, but that meant "went through rtk" and read as
+  // "was compressed", so it appeared on byte-identical output. `wc` is a stable
+  // signal: rtk strips the padding and writes `Σ 5` for `5 total`.
+  writeFileSync(`${ROOT}/one.txt`, "a\nb\nc\n");
+  writeFileSync(`${ROOT}/two.txt`, "x\ny\n");
+  const wrappedOutput = await ask(`const r = await run("wc -l one.txt two.txt"); return r.output;`);
+  const rawOutput = await ask(`const r = await run("wc -l one.txt two.txt", { raw: true }); return r.output;`);
+  console.log(`\n[rtk wraps a filtered command] ${wrappedOutput.includes("Σ") ? "yes" : "NO"}`);
+  console.log(`[raw bypasses rtk] ${rawOutput.includes("total") ? "yes" : "NO"}`);
+  if (!wrappedOutput.includes("Σ") || !rawOutput.includes("total")) {
+    throw new Error(`rtk wrapping or raw bypass regressed: ${wrappedOutput} | ${rawOutput}`);
   }
-  const failed = await ask(`const r = await run("git rev-parse --verify nope"); return { code: r.code };`);
-  console.log(`[rtk keeps the exit code] ${failed.includes('"code":128') ? "yes" : "NO"}`);
-  if (!failed.includes('"code":128')) {
+  // A command rtk has no filter for must not be wrapped at all: no startup cost,
+  // and no risk of altering output it does not understand.
+  const plain = await ask(`const r = await run("echo hello"); return r.output.trim();`);
+  console.log(`[leaves unfiltered commands alone] ${plain.includes("hello") ? "yes" : "NO"}`);
+  if (!plain.includes("hello")) {
+    throw new Error(`unfiltered command changed: ${plain}`);
+  }
+  // The result must not carry a filtering marker, since it could not be exact.
+  const shape = await ask(`const r = await run("echo hello"); return Object.keys(r).sort().join(",");`);
+  console.log(`[no filtering marker on the result] ${shape.includes("rtk") ? "NO" : "yes"}`);
+  if (shape.includes("rtk")) {
+    throw new Error(`result still carries a rtk marker: ${shape}`);
+  }
+  // Exit codes must survive the wrapper, or every `if (r.code === 0)` breaks.
+  const failed = await ask(`const r = await run("git rev-parse --verify nope"); return r.code;`);
+  console.log(`[rtk keeps the exit code] ${failed.includes("128") ? "yes" : "NO"}`);
+  if (!failed.includes("128")) {
     throw new Error(`rtk lost the exit code: ${failed}`);
-  }
-  // `raw` is the escape, since rtk itself is refused as argv[0].
-  const raw = await ask(`const r = await run("ls", { raw: true }); return { rtk: r.rtk ?? false };`);
-  console.log(`[raw bypasses rtk] ${raw.includes('"rtk":false') ? "yes" : "NO"}`);
-  if (!raw.includes('"rtk":false')) {
-    throw new Error(`raw did not bypass rtk: ${raw}`);
   }
   await wrapped.close();
 } else {

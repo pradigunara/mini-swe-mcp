@@ -97,6 +97,17 @@ function rtkPath(): string | null {
 }
 
 /**
+ * Whether rtk will actually be used: enabled by the operator and installed.
+ *
+ * Both halves matter for what the model is told. `init` uses this to decide
+ * whether to mention rtk at all, and a launch that set the flag on a machine
+ * without rtk filters nothing, so mentioning it would be a false lead.
+ */
+export function rtkActive(): boolean {
+  return rtkEnabled() && rtkPath() !== null;
+}
+
+/**
  * Whether this argv should be wrapped.
  *
  * The caller's argv is validated *before* wrapping, so the wrapper cannot be
@@ -105,10 +116,9 @@ function rtkPath(): string | null {
  * ordering is the whole safety argument, so wrapping must never happen first.
  */
 export function shouldWrapWithRtk(argv: string[]): boolean {
-  if (!rtkEnabled()) return false;
+  if (!rtkActive()) return false;
   const program = path.basename(argv[0] ?? "");
-  if (!RTK_FILTERED_PROGRAMS.has(program)) return false;
-  return rtkPath() !== null;
+  return RTK_FILTERED_PROGRAMS.has(program);
 }
 
 /**
@@ -188,12 +198,6 @@ export type RunResult = {
   cwd: string;
   ms: number;
   argv: string[];
-  /**
-   * True when the output passed through `rtk`, so it may be filtered rather
-   * than verbatim. Present only in that case; its absence means the output is
-   * exactly what the command wrote.
-   */
-  rtk?: true;
 };
 
 /**
@@ -311,7 +315,11 @@ export async function execArgv(
     timeout?: number;
     cwdLabel?: string;
     cap?: number;
-    /** Spawn through `rtk`, which filters the output of the commands it knows. */
+    /**
+     * Spawn through `rtk`, which summarises the output of the commands it has a
+     * filter for. Only the spawn changes: `argv` is reported back unchanged, so
+     * the result always names the command the caller asked for.
+     */
     rtk?: boolean;
   },
 ): Promise<RunResult> {
@@ -373,7 +381,6 @@ export async function execArgv(
       cwd: label,
       ms: Date.now() - started,
       argv,
-      ...(rtk ? { rtk: true as const } : {}),
     };
   } finally {
     closeSync(fd);
@@ -413,7 +420,7 @@ export async function runCommand(
 export function formatRun(result: RunResult): string {
   // No rtk note here: this formats skill script runs, which execute a script
   // directly and are never wrapped. A `code` call returns the RunResult itself,
-  // where `rtk: true` is the signal and API_DOC explains the `raw` escape.
+  // and API_DOC explains the `raw` escape.
   const header =
     `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
     (result.timedOut
