@@ -248,7 +248,22 @@ export function listDir(input = "."): { path: string; entries: DirEntry[]; trunc
   return { path: relative(target), entries, truncated: all.length > entries.length };
 }
 
-export type GlobResult = { paths: string[]; truncated: boolean; ignored: boolean };
+export type GlobResult = {
+  paths: string[];
+  truncated: boolean;
+  ignored: boolean;
+  /**
+   * Present only when the result is empty but a recursive pattern would match.
+   *
+   * A slashless pattern is top-level only, which is standard glob and matches
+   * bash, Node, and `Bun.Glob`, because `*` does not cross `/`. But an empty
+   * result is then indistinguishable from "this file does not exist": reported as
+   * `glob("*cardpack*")` returning `[]` when four files matched the recursive form.
+   * The hint costs one extra scan, paid only when the result is already empty, and
+   * it changes no result that is not empty.
+   */
+  hint?: string;
+};
 export type GrepResult = { matches: GrepHit[]; truncated: boolean; ignored: boolean };
 
 export function glob(
@@ -269,20 +284,40 @@ export function glob(
   const { files: candidates, filtered } = searchFiles(base, options.all === true);
   const allowed = filtered ? new Set(candidates) : null;
 
-  const found: string[] = [];
-  let truncated = false;
-  for (const match of new Bun.Glob(pattern).scanSync({ cwd: base, onlyFiles: true })) {
-    const full = path.resolve(base, match);
-    // Outside a repository `allowed` is null and nothing is filtered, which is
-    // the same fallback `grep` takes.
-    if (allowed && !allowed.has(full)) continue;
-    if (found.length >= MAX_GLOB_ENTRIES) {
-      truncated = true;
-      break;
+  /** Scan one pattern, applying the same ignore filter. */
+  const scan = (candidate: string, limit: number): { paths: string[]; truncated: boolean } => {
+    const paths: string[] = [];
+    let cut = false;
+    for (const match of new Bun.Glob(candidate).scanSync({ cwd: base, onlyFiles: true })) {
+      const full = path.resolve(base, match);
+      // Outside a repository `allowed` is null and nothing is filtered, which is
+      // the same fallback `grep` takes.
+      if (allowed && !allowed.has(full)) continue;
+      if (paths.length >= limit) {
+        cut = true;
+        break;
+      }
+      paths.push(path.join(relative(base), match));
     }
-    found.push(path.join(relative(base), match));
+    return { paths: paths.sort(), truncated: cut };
+  };
+
+  const found = scan(pattern, MAX_GLOB_ENTRIES);
+
+  // Empty and slashless: say whether a recursive pattern would have matched.
+  if (found.paths.length === 0 && !pattern.includes("/")) {
+    const recursive = `**/${pattern}`;
+    const wider = scan(recursive, MAX_GLOB_ENTRIES);
+    if (wider.paths.length > 0) {
+      return {
+        ...found,
+        ignored: filtered,
+        hint: `no top-level match; ${JSON.stringify(recursive)} finds ${wider.paths.length}`,
+      };
+    }
   }
-  return { paths: found.sort(), truncated, ignored: filtered };
+
+  return { ...found, ignored: filtered };
 }
 
 export function grep(

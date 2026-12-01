@@ -227,6 +227,22 @@ check("glob skips ignored paths", !globDefault.paths.some((p) => p.includes("bui
 check("glob keeps the rest", globDefault.paths.some((p) => p.includes("src/keep.ts")), JSON.stringify(globDefault.paths));
 const globAll = glob("**/*.ts", { path: repo, all: true });
 check("glob all:true lists ignored paths", globAll.paths.some((p) => p.includes("build/gen.ts")), JSON.stringify(globAll.paths));
+
+// A slashless pattern is top-level only, which is standard glob: `*` does not
+// cross `/`, and bash, Node, and Bun.Glob all agree. The trap is that an empty
+// result then reads as "this file does not exist". Reported as
+// `glob("*cardpack*")` returning `[]` while four files matched recursively.
+writeFileSync(`${repo}/src/cards-admin.ts`, "export const cardsAdmin = 1;\n");
+const shallow = glob("*cards*", { path: `${ROOT}/repo` });
+check("a slashless glob stays top level", shallow.paths.length === 0, JSON.stringify(shallow));
+check("and says a recursive pattern would match", shallow.hint?.includes("finds") === true, JSON.stringify(shallow));
+const genuinelyAbsent = glob("*nothinghere*", { path: `${ROOT}/repo` });
+check("no hint when nothing matches at any depth", genuinelyAbsent.hint === undefined, JSON.stringify(genuinelyAbsent));
+const nonEmpty = glob("*.ts", { path: `${ROOT}/repo` });
+check("no hint when the result is not empty", nonEmpty.hint === undefined, JSON.stringify(nonEmpty));
+// The hinted pattern really does find them, or the hint would be a lie.
+const hinted = glob("**/*cards*", { path: `${ROOT}/repo` });
+check("the hinted pattern finds the files", hinted.paths.length > 0, JSON.stringify(hinted));
 check(
   "glob and grep agree on the file set",
   JSON.stringify(globDefault.paths.sort()) ===

@@ -298,11 +298,26 @@ missed 40%. Uppercase still means exact, which matters in TypeScript where `card
 are different identifiers. `ignoreCase` overrides both ways when the guess is wrong.
 
 **`glob` and `grep` return an object, and say when they stopped early.** `glob` gives
-`{paths, truncated, ignored}`, `grep` gives `{matches, truncated, ignored}`, matching `listDir`'s
-`{path, entries, truncated}`. The cap is 500 for all three. It used to be a bare array, which cannot
-carry the flag: `JSON.stringify` drops extra properties on an array, so a `truncated` attached to one
-is invisible to the client. A 600-file directory reported exactly 500 paths and 500 hits, with nothing
-to distinguish that from a real total.
+`{paths, truncated, ignored, hint?}`, `grep` gives `{matches, truncated, ignored}`, matching
+`listDir`'s `{path, entries, truncated}`. The cap is 500 for all three. It used to be a bare array,
+which cannot carry the flag: `JSON.stringify` drops extra properties on an array, so a `truncated`
+attached to one is invisible to the client. A 600-file directory reported exactly 500 paths and 500
+hits, with nothing to distinguish that from a real total.
+
+**`glob` is standard glob, and says so when a pattern was too shallow.** A slashless pattern is top
+level only, because `*` does not cross `/`; bash, Node's glob, and `Bun.Glob` all agree, and
+`**/card*` is the recursive form. The trap is that an empty result then reads as "this file does not
+exist". Reported as `glob("*cardpack*")` returning `[]` while four files matched recursively. So an
+empty slashless result carries a `hint`:
+
+```json
+{"paths":[],"truncated":false,"ignored":true,
+ "hint":"no top-level match; \"**/*cards*\" finds 4"}
+```
+
+The hint costs one extra scan, paid only when the result is already empty, and it never changes a
+result that is not empty. `grep`'s `glob` filter deliberately differs: it follows `rg -g`, where a
+slashless pattern matches the file name at any depth.
 
 **Every path field is named `path`.** A `grep` match is `{path, line, text}`; it was `{file, line,
 text}` until a model wrote `m.path` from the pattern the other five tools follow and got `undefined`,
@@ -1049,5 +1064,10 @@ case runs in a child process, because the module resolves the workspace root at 
   `ignoreCase` forces either. A lowercase `cardpack` matched 85 lines where 141 exist, and nothing
   distinguished that from "no matches". **Behaviour change:** `grep(...).matches[i].file` is now
   `.path`, and a lowercase pattern matches more than it used to.
+- `v0.8.2` adds a `hint` to an empty `glob` result when a recursive pattern would have matched.
+  `glob("*cards*")` is top level only, which is standard, but an empty result then reads as "this file
+  does not exist": reported as `[]` while four files matched `**/*cards*`. The hint costs one extra
+  scan, paid only when the result is already empty, and changes no non-empty result. `glob`'s
+  semantics are unchanged; `grep`'s `glob` filter still follows `rg -g` and matches at any depth.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

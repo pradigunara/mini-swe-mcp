@@ -278,14 +278,16 @@ NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARG
   tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?, all?})
   tools.run(command, {cwd?, timeout?})
 
-Shapes, since a wrong guess returns \`undefined\`: \`glob\` {paths,truncated,ignored}, \`grep\`
+Shapes, since a wrong guess returns \`undefined\`: \`glob\` {paths,truncated,ignored,hint?}, \`grep\`
 {matches,truncated,ignored} with match {path,line,text}, \`listDir\` {path,entries,truncated},
-\`run\` {code,output}. \`truncated\` = partial, narrow it; \`ignored\` = .gitignore applied and
-\`all: true\` searches those too.
+\`run\` {code,output}. \`truncated\` = partial; \`ignored\` = .gitignore applied, \`all: true\`
+searches those too.
 
-\`grep\` is smart-case: an all-lowercase pattern matches any case, an uppercase one is exact; pass
-\`ignoreCase\` to force either way. \`run\` runs ONE command with no shell: no pipes, chaining,
-redirection, or globbing. Use \`cwd\` instead of \`cd\` and \`tools.glob\` instead of a glob
-argument. \`timeout\` is seconds, capped by the time left in the \`code\` call. \`grep\`'s \`glob\`
-follows ripgrep: with no slash it matches the file name at any depth, so \`"*.ts"\` means
-TypeScript files anywhere under \`path\`.`;
+\`glob\` is standard glob: \`*card*\` is top level only, \`**/card*\` is recursive, and an empty
+result carries \`hint\` when a recursive pattern would match.
+
+\`grep\` is smart-case: all-lowercase matches any case, uppercase is exact; \`ignoreCase\` forces
+either. \`run\` runs ONE command with no shell: no pipes, chaining, redirection, or globbing. Use
+\`cwd\` instead of \`cd\` and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
+capped by the time left in the \`code\` call. \`grep\`'s \`glob\` follows \`rg -g\`: with no slash
+it matches the file name at any depth, unlike \`glob\` above.`;

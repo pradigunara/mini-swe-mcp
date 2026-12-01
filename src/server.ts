@@ -147,9 +147,9 @@ export function createServer(): McpServer {
     "code",
     {
       description:
-        "Run JavaScript with the workspace API in scope. Loops and composition work; `return` a " +
-        "value to get it back. Call `init` once at session start for AGENTS.md files, the " +
-        "workspace layout, git status, and skills.\n\n" +
+        "Run JavaScript with the workspace API in scope. `return` a value to get it back. Call " +
+        "`init` once at session start for AGENTS.md, the workspace layout, git status, and " +
+        "skills.\n\n" +
         // The block tags are self-describing, so only the two pointer conventions
         // are stated: a model cannot infer those from the output.
         "After the frame may come `<ref id=\"@@1\">` (lifted text; the field holds `$ref::@@1`) and " +
