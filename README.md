@@ -477,7 +477,7 @@ Two related decisions:
 3. the skill catalogue;
 4. the workspace layout: top-level entries, with `(git)` on subdirectories that are repositories;
 5. `git status` for the root, when the root is a repository;
-6. a `# Notes` section naming what was missing or truncated.
+6. a `# Notes` section naming anything that was missing or unreadable.
 
 ```
 <init root="/home/you/projects" source="TINYSWE_MCP_ROOT" files="2" skills="26">
@@ -510,10 +510,11 @@ can do is put the files in one place, order them personal-then-project, and say 
 mirrors the [AGENTS.md](https://agents.md/) convention, where the closest file wins and an explicit
 request from the user overrides everything.
 
-**The budget is spent on the closest file first.** `TINYSWE_MCP_INSTRUCTIONS_MAX` sets the ceiling in
-bytes, 32,768 by default. The project file is charged before the personal one, which is the opposite
-of reading order on purpose: a long personal file must never crowd out the rules that govern the code
-being edited. A file that does not fit is truncated with a note, never silently dropped.
+**Both files are delivered in full.** There is no byte budget. An earlier version capped the pair at
+32 KiB (`TINYSWE_MCP_INSTRUCTIONS_MAX`) and charged the project file first, so a long personal file
+could not crowd it out. The cap is gone: cutting an instruction file removes rules without saying
+which, and a file marked as cut made the agent read it again, which delivered the same text twice. The
+ordering stays, so a later, more specific file still wins where the two disagree.
 
 A symlinked `AGENTS.md` is followed, because a dotfiles-managed personal file is normally a link. The
 project file is resolved through the same confinement check as every other read, so a repository
@@ -555,27 +556,54 @@ that call's result:
 <code_return ok="true" ms="61" format="json">
 {"path":"lucia/src/index.ts","content":"1\texport const x = 1;\n2\t"}
 </code_return>
-Instruction files for the directory this call touched, delivered once per session:
 <agents path="lucia/AGENTS.md">
 # Lucia rules
 This app uses Drizzle. Run `bun test` before finishing.
 </agents>
 ```
 
-Four decisions in that:
+Five decisions in that:
 
 - **After the frame, not before.** `<code_return>` and its `<ref>` blocks are one unit the reader
   decodes together, so nothing is inserted between them. The blocks describe what applies to the next
   call, so trailing the result is also the right reading order.
+- **No prose header.** There is no line introducing the blocks. An earlier version had one, and the
+  model repeated it back in its own text. Each block carries its path, so it is self-describing.
+- **Never truncated.** An `AGENTS.md` is the operator's standing instruction, so a partial copy
+  silently drops rules. The blocks were once capped at 32 KiB, which caused a second problem: a file
+  marked `truncated="true"` makes the agent read it again to see the rest, and the same text then
+  arrived twice. Both the cap and the attribute are gone.
 - **Once per session.** Each `code` call gets a fresh worker, so the record of what was delivered lives
   in the server process, which lasts exactly one MCP connection. Repeating a read of the same tree
-  delivers nothing the second time.
+  delivers nothing the second time. An explicit `readFile` of the file is the exception, below.
 - **Only new files.** Discovery walks from the touched directory up to the root, so the closest file
   arrives first and the root file arrives alongside it the first time.
 - **`run` does not discover.** A shell command's paths are only knowable from its arguments, and
   guessing would fire on every `git status`. File tools know the directory, so they carry it.
 
-`init` marks what it returned as delivered, so the first read afterwards does not repeat it.
+`init` marks what it returned as delivered, so the first call afterwards does not repeat it.
+
+**Reading an `AGENTS.md` yourself returns a pointer, not a second copy.** Instructions have one
+channel: the `<agents>` block. Discovery fires on the directory, so a `listDir("lucia")` in the same
+call had already queued `lucia/AGENTS.md` before a `readFile` of it ran, and the result carried the
+file twice. Measured on a 19 KB file: a 33.5 KB result, 99% of it that one file repeated. Now the read
+returns a pointer and the block carries the text:
+
+```
+<code_return ok="true" ms="20" format="json">
+{"entries":36,"agents":{"path":"lucia/AGENTS.md","startLine":1,"content":"$agents::lucia/AGENTS.md","totalLines":300}}
+</code_return>
+<agents path="lucia/AGENTS.md">
+# AGENTS.md
+...
+</agents>
+```
+
+`$agents::<path>` follows the `$ref::@@1` convention already used for lifted text. An explicit read
+always re-delivers the block, even when an earlier call already sent that file, because the read is a
+request for the current content: the agent may have just edited it. A write or an edit to an
+`AGENTS.md` invalidates what was delivered, so the next discovery sends the new text rather than the
+old.
 
 ## Skills
 
@@ -597,8 +625,8 @@ This is progressive disclosure, which the numbers make necessary:
 | Skill catalogue in the `init` result | 6,127 chars (~1,532 tokens) | once per session, on request |
 | Discovery via `skill({action:"list"})` | 5,688 chars (~1,422 tokens) | only when called |
 | All SKILL.md bodies | 114,698 chars (~28,675 tokens) | never sent wholesale |
-| The `skill` tool schema | 1,023 chars (~256 tokens) | every request |
-| `tools/list` in total | 3,879 chars (~970 tokens) | every request |
+| The `code` tool description | 1,341 chars (~335 tokens) | every request |
+| `tools/list` in total | 3,228 chars (~807 tokens) | every request |
 
 **The catalogue arrives from `init`, not from `instructions`.** It used to live in the server's
 `instructions`, which is delivered once per session by the `initialize` response. That reasoning was
@@ -767,7 +795,7 @@ tools, and the sandbox (including that a runaway loop is killed and that host ac
 possible by design). `tests/root.ts` covers root resolution, including the refusal to start with a root
 of `/` or your home directory. `tests/instructions.ts` covers instruction discovery: the `init`
 payload, walking up from a touched directory, not repeating a delivered file, delivering a second
-tree's file, spending the budget on the closest file, and refusing a directory outside the root. Each
+tree's file, delivering an oversized file whole, and refusing a directory outside the root. Each
 case runs in a child process, because the module resolves the workspace root at import time.
 `tests/smoke.ts` spawns the real server and drives it as an MCP client.
 
@@ -861,5 +889,19 @@ case runs in a child process, because the module resolves the workspace root at 
   because rtk exposes no per-invocation signal that would make it exact. The hint that filtering is
   on now lives in `init` and only when rtk is enabled and installed, which also cut 355 bytes from
   the `code` description on every request. Pin `v0.7.1` or later.
+- `v0.7.2` stops delivering an `AGENTS.md` twice. Discovery fires on the directory, so a `listDir`
+  queued the block and a `readFile` of the same file returned the text again: measured on a 19 KB
+  file, a 33.5 KB result where 99% was that file repeated. `readFile` of an `AGENTS.md` now returns
+  `$agents::<path>` and the block carries the text, which is the same pointer convention as
+  `$ref::@@1`. `init` also tells the agent that a nested file arrives on its own, since reading one
+  "just in case" was the cause. Two further fixes: instruction files are never truncated (the 32 KiB
+  budget and `TINYSWE_MCP_INSTRUCTIONS_MAX` are gone), and the `truncated="true"` attribute no longer
+  appears on files that arrived whole, which it did for any file containing a non-ASCII character.
+  The prose header above `<agents>` is removed too, because the model repeated it back in its own
+  text. **Behaviour change:** reading an `AGENTS.md` no longer returns its content in
+  `content`; follow the pointer. The `code` description also shrank from 2,275 to 1,341 characters:
+  the per-field return shapes went, since the model reads the object it gets back, and the result
+  framing was cut to the two pointer conventions that cannot be inferred. `tools/list` is now 3,228
+  characters, about 807 tokens, on every request.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

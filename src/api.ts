@@ -62,7 +62,14 @@ function summarise(tool: string, value: unknown): string {
  */
 export type Discovery = {
   known: Set<string>;
-  blocks: string[];
+  /**
+   * Rendered blocks, keyed by absolute path.
+   *
+   * Keyed rather than appended so a later call can withdraw one. When the agent
+   * reads an AGENTS.md itself, the block found by an earlier `listDir` in the
+   * same call would otherwise repeat the same text in one result.
+   */
+  blocks: Map<string, string>;
   paths: string[];
 };
 
@@ -89,7 +96,7 @@ function timed<R>(
     try {
       const found = discoverInstructions(dir, discovery.known);
       for (const file of found.paths) discovery.known.add(file);
-      discovery.blocks.push(...found.blocks);
+      found.paths.forEach((file, index) => discovery.blocks.set(file, found.blocks[index]!));
       discovery.paths.push(...found.paths);
     } catch {
       // A missing or unreadable instruction file is not a tool failure.
@@ -161,25 +168,75 @@ export function createApi(remainingSeconds?: () => number, discovery?: Discovery
     }
   };
 
+  /**
+   * `readFile` of an AGENTS.md returns a pointer, not the text.
+   *
+   * Instructions have one canonical channel: the `<agents>` block. Sending them
+   * through `readFile` as well gave the model the same file twice in one result.
+   * Measured on a 19 KB file: a 33.5 KB result, 99% of it that one file repeated,
+   * because a `listDir` in the same call had already queued the block.
+   *
+   * So an explicit read forces the block and hands back `$agents::<path>`, which
+   * follows the `$ref::@@1` convention already used for lifted text. The read
+   * still validates the path and reports the size, and it re-delivers a file that
+   * an earlier call already sent, because an explicit read is a request for the
+   * current content: the agent may have just edited it.
+   */
+  const readFileTool = (input: string, options: { offset?: number; limit?: number } = {}) => {
+    let explicit: string | undefined;
+    try {
+      const resolved = confine(input);
+      if (path.basename(resolved) === "AGENTS.md") explicit = resolved;
+    } catch {
+      // Confinement failure is the tool's error to report, not this check's.
+    }
+    if (explicit === undefined) {
+      return timed("readFile", input, () => readFile(input, options), discovery, dirOf(input));
+    }
+    if (discovery) {
+      discovery.known.delete(explicit);
+      discovery.blocks.delete(explicit);
+    }
+    const file = timed("readFile", input, () => readFile(input, options), discovery, dirOf(input));
+    const label = path.relative(workspaceRoot(), explicit) || "AGENTS.md";
+    return { ...file, content: `$agents::${label}` };
+  };
+
+  /** A write or edit changes the file, so a later discovery must send it again. */
+  const forgetIfInstruction = (input: string): void => {
+    if (!discovery) return;
+    try {
+      const resolved = confine(input);
+      if (path.basename(resolved) !== "AGENTS.md") return;
+      discovery.known.delete(resolved);
+      discovery.blocks.delete(resolved);
+    } catch {
+      // Nothing to forget for a path that does not resolve.
+    }
+  };
+
   return {
     root: workspaceRoot(),
-    readFile: (input: string, options: { offset?: number; limit?: number } = {}) =>
-      timed("readFile", input, () => readFile(input, options), discovery, dirOf(input)),
-    writeFile: (input: string, content: string) =>
-      timed("writeFile", input, () => writeFile(input, content), discovery, dirOf(input)),
+    readFile: readFileTool,
+    writeFile: (input: string, content: string) => {
+      forgetIfInstruction(input);
+      return timed("writeFile", input, () => writeFile(input, content), discovery, dirOf(input));
+    },
     editFile: (
       input: string,
       oldString: string,
       newString: string,
       options: { replaceAll?: boolean } = {},
-    ) =>
-      timed(
+    ) => {
+      forgetIfInstruction(input);
+      return timed(
         "editFile",
         input,
         () => editFile(input, oldString, newString, options),
         discovery,
         dirOf(input),
-      ),
+      );
+    },
     listDir: (input = ".") =>
       timed("listDir", input, () => listDir(input), discovery, asDir(input)),
     glob: (pattern: string, options: { path?: string } = {}) =>
@@ -202,30 +259,25 @@ export type SandboxApi = ReturnType<typeof createApi>;
  * This lives next to the implementation so the two cannot drift: the `code`
  * tool's description is built from this string.
  *
- * Kept terse because this text is resent on every request. The long worked
- * examples that used to be here were removed: each one showed how to replace a
- * rejected shell idiom, and the `BAD_ARGUMENT` error already names that
- * replacement at the moment it is needed, which is both cheaper and better
- * timed. What stays is what nothing else states: the error codes to branch on,
- * and the fact that a `run` timeout is clamped by the enclosing `code` budget.
+ * Kept terse because this text is resent on every request. Two rounds of
+ * trimming shaped it. The worked examples went first: each showed how to replace
+ * a rejected shell idiom, and the `BAD_ARGUMENT` error already names that
+ * replacement at the moment it is needed, which is cheaper and better timed.
+ * Then the return shapes went: the model reads the object it gets back, so
+ * `-> {path, startLine, content, totalLines}` was paying tokens to describe
+ * something already in hand. What stays is what nothing else states: the
+ * signatures, the error codes to branch on, and the two constraints that cause a
+ * failed call if they are unknown.
  */
-export const API_DOC = `Inside \`code\`, \`tools\` holds the file and command API, and \`run\` is also a bare
-global. Paths are relative to the workspace root unless absolute and inside it.
-Failures throw an Error whose \`code\` is one of: ESCAPES_ROOT, NOT_FOUND, NOT_A_FILE,
+export const API_DOC = `\`tools\` holds the API and \`run\` is also a bare global. Paths are relative to the
+workspace root. Failures throw an Error with \`code\`: ESCAPES_ROOT, NOT_FOUND, NOT_A_FILE,
 NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
 
-  tools.root
-  tools.readFile(path, {offset?, limit?})              -> {path, startLine, content, totalLines}
-  tools.writeFile(path, content)                       -> {path, bytes}
-  tools.editFile(path, old, new, {replaceAll?})        -> {path, replaced}  // unique or replaceAll
-  tools.listDir(path?)                                 -> {path, entries, truncated}
-  tools.glob(pattern, {path?})                         -> string[]
-  tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?}) -> [{file, line, text}]
-  tools.run(command, {cwd?, timeout?})                 -> {code, output, timedOut, cwd, ms, argv}
+  tools.readFile(path, {offset?, limit?})              tools.listDir(path?)
+  tools.writeFile(path, content)                       tools.glob(pattern, {path?})
+  tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?})
+  tools.run(command, {cwd?, timeout?})
 
-\`run\` executes ONE command with no shell: no pipes, chaining, redirection, globbing, or
-expansion. Compose here instead; use \`cwd\` rather than \`cd\`, and \`tools.glob\` rather
-than a glob argument. \`timeout\` is in seconds, clamped to the time left in the \`code\`
-call, so a long command needs a larger \`code\` timeout too.
-Default ${DEFAULT_TIMEOUT}s, ceiling ${MAX_TIMEOUT}s, set by TINYSWE_MCP_TIMEOUT and
-TINYSWE_MCP_MAX_TIMEOUT.`;
+\`run\` runs ONE command, with no shell: no pipes, chaining, redirection, or globbing. Use
+\`cwd\` instead of \`cd\`, and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
+capped by the time left in the \`code\` call.`;

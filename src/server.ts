@@ -147,18 +147,18 @@ export function createServer(): McpServer {
     "code",
     {
       description:
-        "Run JavaScript with the workspace tool API in scope: file reads and writes, edits, " +
-        "globbing, grep, and single commands. Loops and composition work. Return a value to get " +
-        "it back. Call `init` once at session start for the project's AGENTS.md, the workspace " +
-        "layout, git status, and the skill list.\n\n" +
-        'The result is one `<code_return ok="…" ms="…" format="json|text">` frame, optionally ' +
-        "preceded by `<logs>` (captured console output) and followed by `<ref>` blocks for text " +
-        "lifted out of it, then `<agents>` for an AGENTS.md found while descending. A lifted " +
-        "field holds `$ref::@@1`; the block with that id follows the frame.\n\n" +
+        "Run JavaScript with the workspace API in scope. Loops and composition work; `return` a " +
+        "value to get it back.\n\n" +
+        "Call `init` once at session start for AGENTS.md files, the workspace layout, git status, " +
+        "and skills.\n\n" +
+        // The block tags are self-describing, so only the two pointer conventions
+        // are stated: a model cannot infer those from the output.
+        "The result may carry `<logs>`, `<ref id=\"@@1\">` for text lifted out of it, and " +
+        "`<agents path>` for an AGENTS.md of a directory you touched. A lifted field holds " +
+        "`$ref::@@1`; a read of an AGENTS.md returns `$agents::<path>`.\n\n" +
         API_DOC +
-        "\n\nBefore each call, write one short sentence ending with an ellipsis and a space, " +
-        "saying what you are about to do. The call is shown as a chip, so unspoken work is " +
-        "invisible to the user.",
+        "\n\nBefore each call write one short sentence ending in \"...\", because the call itself " +
+        "shows as a collapsed chip.",
       inputSchema: z.object({
         code: z
           .string()

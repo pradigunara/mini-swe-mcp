@@ -107,7 +107,7 @@ scope.onmessage = async (event: MessageEvent<Inbound>) => {
   // so it arrives here and only the new files go back.
   const discovery = {
     known: new Set(event.data?.knownInstructions ?? []),
-    blocks: [] as string[],
+    blocks: new Map<string, string>(),
     paths: [] as string[],
   };
   const api = createApi(remainingSeconds, discovery);
@@ -121,7 +121,7 @@ scope.onmessage = async (event: MessageEvent<Inbound>) => {
       ok: true,
       result: safeValue(result),
       logs,
-      agents: discovery.blocks,
+      agents: [...discovery.blocks.values()],
       agentsPaths: discovery.paths,
     });
   } catch (error) {
@@ -130,7 +130,7 @@ scope.onmessage = async (event: MessageEvent<Inbound>) => {
       ok: false,
       error: { code: err?.code, message: err?.message ?? String(error), stack: err?.stack },
       logs,
-      agents: discovery.blocks,
+      agents: [...discovery.blocks.values()],
       agentsPaths: discovery.paths,
     });
   }

@@ -59,6 +59,13 @@ check("reports the delivered paths", init.paths.some((p) => p.endsWith("/AGENTS.
 // agent may never open.
 check("does not list nested files", !init.text.includes("repo-a/AGENTS.md"), init.text.slice(0, 400));
 check("does not inline nested content", !init.text.includes("Use Drizzle."), init.text.slice(0, 400));
+// The agent reads a nested AGENTS.md manually unless it is told the file arrives
+// on its own, and that read costs a second copy of the same text.
+check(
+  "says nested files arrive automatically",
+  init.text.includes("<agents> block the first time"),
+  init.text.slice(0, 500),
+);
 // The briefing saves the exploratory listing a session would otherwise start with.
 check("lists the workspace", init.text.includes("# Workspace") && init.text.includes("repo-a/"), init.text.slice(0, 600));
 check("marks repositories", init.text.includes("(git)"), init.text.slice(0, 600));
@@ -106,19 +113,28 @@ const other = JSON.parse(otherOut) as { blocks: string[] };
 check("repo-b file arrives", other.blocks.join("").includes("Use uv."), otherOut);
 check("root file is not repeated", !other.blocks.join("").includes("Use pnpm."));
 
-console.log("\n== the budget is spent on the closest file first ==");
+console.log("\n== instruction files are never truncated ==");
 
-const budgetOut = await inWorkspace(
+// A file larger than the old 32 KiB budget, with a multi-byte character so a
+// byte/character confusion shows up. The previous version cut the file and set
+// `truncated="true"` whenever the byte count exceeded the character count, so a
+// file with a single em dash was marked cut even when it arrived whole.
+mkdirSync(`${BASE}/repo-a/big`, { recursive: true });
+const bigBody = `# Big\n${"Rule — keep it. ".repeat(4000)}END-OF-FILE\n`;
+writeFileSync(`${BASE}/repo-a/big/AGENTS.md`, bigBody);
+
+const bigOut = await inWorkspace(
   BASE,
   { HOME: BASE },
   `import { discoverInstructions } from "./src/instructions.ts";
-   const found = discoverInstructions("repo-a", new Set(), 14);
+   const found = discoverInstructions("repo-a/big", new Set());
    console.log(JSON.stringify(found));`,
 );
-const budgeted = JSON.parse(budgetOut) as { blocks: string[] };
-check("keeps the closest file", budgeted.blocks[0]?.includes("# Repo A") === true, budgetOut);
-check("marks it truncated", budgeted.blocks[0]?.includes('truncated="true"') === true, budgetOut);
-check("drops the rest", budgeted.blocks.length === 1, budgetOut);
+const big = JSON.parse(bigOut) as { blocks: string[]; paths: string[] };
+const bigBlock = big.blocks.find((b) => b.includes("# Big")) ?? "";
+check("delivers a file larger than the old budget", bigBlock.includes("END-OF-FILE"), `block=${bigBlock.length} chars`);
+check("marks nothing truncated", !bigOut.includes("truncated="), bigOut.slice(0, 200));
+check("keeps multi-byte text intact", bigBlock.includes("Rule — keep it."), bigBlock.slice(0, 120));
 
 console.log("\n== a root outside the workspace is refused ==");
 

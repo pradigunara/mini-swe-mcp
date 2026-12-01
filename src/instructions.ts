@@ -21,22 +21,12 @@ import { rtkActive, runCommand } from "./command.ts";
 import { listSkills, type SkillMeta } from "./skills.ts";
 import { ToolError, confine, rootSource, workspaceRoot } from "./workspace.ts";
 
-/** Ceiling for the instruction files, in bytes. 32 KiB matches Codex's default. */
-export const DEFAULT_INSTRUCTIONS_MAX = 32_768;
-
 /** Top-level entries listed in `init`. A workspace root rarely has more. */
 const MAX_ENTRIES = 60;
 /** `git status` lines listed in `init`, so a dirty tree cannot flood the result. */
 const MAX_GIT_LINES = 40;
 /** Seconds allowed for `git status`; it is a briefing, not a build. */
 const GIT_TIMEOUT = 10;
-
-export function instructionsMax(): number {
-  const raw = process.env.TINYSWE_MCP_INSTRUCTIONS_MAX?.trim();
-  if (!raw) return DEFAULT_INSTRUCTIONS_MAX;
-  const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? Math.floor(value) : DEFAULT_INSTRUCTIONS_MAX;
-}
 
 type InstructionFile = {
   /** How the file is named in the output, not its absolute path. */
@@ -47,7 +37,6 @@ type InstructionFile = {
   specificity: number;
   content: string;
   bytes: number;
-  truncated: boolean;
 };
 
 type ReadResult = { file: InstructionFile } | { note: string };
@@ -74,18 +63,23 @@ function readOne(label: string, specificity: number, absolute: string): ReadResu
 
   const content = readFileSync(absolute, "utf8");
   const bytes = Buffer.byteLength(content, "utf8");
-  return { file: { label, path: absolute, specificity, content, bytes, truncated: false } };
+  return { file: { label, path: absolute, specificity, content, bytes } };
 }
 
 /**
- * Read both files and spend the byte budget from the most specific down.
+ * Read both instruction files, in full.
  *
- * Budgeting from the project file first is deliberate. Concatenating in reading
- * order and stopping at the cap (what Codex does) drops the file closest to the
- * code, which is the one that matters most. A long personal file must never push
- * out the project's rules.
+ * There is no byte budget. An earlier version capped the total at 32 KiB and cut
+ * the file that did not fit, which is the wrong trade for this content: an
+ * AGENTS.md is the operator's standing instruction, and a silent cut removes
+ * rules without saying which. It also caused real waste, because a file marked
+ * `truncated` makes the agent read it again to see the rest, which delivered the
+ * same text a second time.
+ *
+ * The project file is placed after the personal one, so a later, more specific
+ * file wins where they disagree.
  */
-export function collectInstructions(maxBytes = instructionsMax()): {
+export function collectInstructions(): {
   files: InstructionFile[];
   notes: string[];
 } {
@@ -112,26 +106,8 @@ export function collectInstructions(maxBytes = instructionsMax()): {
     else found.push(result.file);
   }
 
-  let remaining = maxBytes;
-  const kept: InstructionFile[] = [];
-  for (const file of [...found].sort((a, b) => b.specificity - a.specificity)) {
-    if (remaining <= 0) {
-      notes.push(`${file.label}: omitted, the ${maxBytes}-byte budget is spent`);
-      continue;
-    }
-    if (file.bytes <= remaining) {
-      kept.push(file);
-      remaining -= file.bytes;
-      continue;
-    }
-    const head = Buffer.from(file.content, "utf8").subarray(0, remaining).toString("utf8");
-    kept.push({ ...file, content: head, truncated: true });
-    notes.push(`${file.label}: truncated to ${remaining} of ${file.bytes} bytes`);
-    remaining = 0;
-  }
-
-  kept.sort((a, b) => a.specificity - b.specificity);
-  return { files: kept, notes };
+  found.sort((a, b) => a.specificity - b.specificity);
+  return { files: found, notes };
 }
 
 /**
@@ -240,14 +216,21 @@ export async function renderInit(): Promise<{ text: string; paths: string[] }> {
       "# Instructions",
       "Personal first, then project. A later file is more specific and overrides an earlier one; " +
         "the user's request overrides both.",
+      // Without this, an agent reads a nested AGENTS.md "just in case" and pays
+      // for the file twice: once as a readFile result and once as the block that
+      // discovery was about to deliver anyway.
+      "A nested AGENTS.md arrives by itself in an <agents> block the first time a call touches its " +
+        "directory. Do not read one to check for it.",
     );
     for (const file of files) {
-      lines.push("", `## ${file.label}${file.truncated ? " (truncated)" : ""}`, "", file.content.trimEnd());
+      lines.push("", `## ${file.label}`, "", file.content.trimEnd());
     }
   } else {
     lines.push(
       "# Instructions",
       "No AGENTS.md found. Follow the user's request and the conventions already visible in the code.",
+      "A nested AGENTS.md arrives by itself in an <agents> block the first time a call touches its " +
+        "directory. Do not read one to check for it.",
     );
   }
 
@@ -322,15 +305,11 @@ export type Discovered = {
  * `~/projects/lucia/AGENTS.md` without the model having to know to ask. Harnesses
  * behave the same way: touching a directory tree is what triggers discovery.
  *
- * Delivered once per file per session, tracked by the caller. Budget is spent
- * from the closest directory outward, so a large parent file cannot crowd out
- * the one that governs the file actually being read.
+ * Delivered once per file per session, tracked by the caller. Every file is sent
+ * in full; there is no byte budget, because a cut instruction file silently
+ * removes rules and invites a second read of the same file.
  */
-export function discoverInstructions(
-  dir: string,
-  known: Set<string>,
-  budget = instructionsMax(),
-): Discovered {
+export function discoverInstructions(dir: string, known: Set<string>): Discovered {
   const root = workspaceRoot();
   const absolute = path.resolve(root, dir);
   if (absolute !== root && !absolute.startsWith(root + path.sep)) return { blocks: [], paths: [] };
@@ -351,9 +330,7 @@ export function discoverInstructions(
 
   const blocks: string[] = [];
   const paths: string[] = [];
-  let remaining = budget;
   for (const candidate of candidates) {
-    if (remaining <= 0) break;
     let content: string;
     try {
       if (!statSync(candidate.file).isFile()) continue;
@@ -363,14 +340,12 @@ export function discoverInstructions(
     }
     if (!content.trim()) continue;
 
-    const bytes = Buffer.byteLength(content, "utf8");
-    const body = bytes <= remaining ? content : Buffer.from(content, "utf8").subarray(0, remaining).toString("utf8");
-    remaining -= Math.min(bytes, remaining);
+    // Never truncated. An AGENTS.md is the operator's standing instruction, and
+    // a partial copy silently drops rules. The earlier budget also caused real
+    // waste: a `truncated` marker makes the agent read the file itself to see
+    // the rest, which delivers the same text a second time.
     paths.push(candidate.file);
-    blocks.push(
-      `<agents path="${candidate.label}"${bytes > body.length ? ' truncated="true"' : ""}>\n` +
-        `${body.trimEnd()}\n</agents>`,
-    );
+    blocks.push(`<agents path="${candidate.label}">\n${content.trimEnd()}\n</agents>`);
   }
 
   return { blocks, paths };

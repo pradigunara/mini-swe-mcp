@@ -148,11 +148,12 @@ export function formatCodeResult(result: CodeResult): string {
   // frame and refs are one unit the reader decodes together, so nothing is
   // inserted between them. The blocks describe what applies to the *next* call,
   // so reading them after this call's result is the right order.
+  //
+  // No prose header above them. A line saying what these blocks are is one the
+  // model can repeat back, and it did: the sentence appeared in tool-call text
+  // and in answers. The blocks are self-describing, since each carries its path.
   if (result.agents.length) {
-    parts.push(
-      "Instruction files for the directory this call touched, delivered once per session:",
-      ...result.agents,
-    );
+    parts.push(...result.agents);
   }
 
   return parts.join("\n");

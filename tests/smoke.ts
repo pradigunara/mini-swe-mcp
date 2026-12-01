@@ -81,6 +81,60 @@ if (initText.includes("Command output")) {
 }
 console.log(`[init stays silent about rtk] yes`);
 
+// Instructions have one channel: the `<agents>` block. An agent that reads
+// AGENTS.md itself used to get the file twice, because a `listDir` in the same
+// call had already queued the block. Measured on a 19 KB file: a 33.5 KB result,
+// 99% of it that one file repeated. The read now returns `$agents::<path>` and
+// the block carries the text.
+mkdirSync(`${ROOT}/nested`, { recursive: true });
+writeFileSync(`${ROOT}/nested/AGENTS.md`, "# Nested\nNested rules here.\n");
+const dup = await call("code", {
+  code: `const entries = tools.listDir("nested");
+  const agents = tools.readFile("nested/AGENTS.md");
+  return { entries: entries.entries.length, agents };`,
+});
+const nestedCopies = (dup.match(/Nested rules here\./g) ?? []).length;
+console.log(`[agents body appears once] ${nestedCopies === 1 ? "yes" : "NO"} (${nestedCopies} copies)`);
+if (nestedCopies !== 1) {
+  throw new Error(`AGENTS.md delivered ${nestedCopies} times in one result`);
+}
+console.log(`[read returns a pointer] ${dup.includes("$agents::nested/AGENTS.md") ? "yes" : "NO"}`);
+if (!dup.includes("$agents::nested/AGENTS.md")) {
+  throw new Error("readFile of an AGENTS.md did not return the $agents pointer");
+}
+// A read is a request for the current content, so it re-delivers even though
+// `init` already sent the root file. Otherwise an agent that just edited its own
+// instructions would read back a stale block.
+const afterEdit = await call("code", {
+  code: `tools.editFile("nested/AGENTS.md", "Nested rules here.", "Edited rules here.");
+  return tools.readFile("nested/AGENTS.md");`,
+});
+console.log(`[read after edit is current] ${afterEdit.includes("Edited rules here.") ? "yes" : "NO"}`);
+if (!afterEdit.includes("Edited rules here.")) {
+  throw new Error("readFile after editFile returned stale instruction content");
+}
+// A normal file is untouched by any of this.
+const plainFile = await call("code", { code: `return tools.readFile("notes.txt");` });
+console.log(`[ordinary reads are unchanged] ${plainFile.includes("alpha") ? "yes" : "NO"}`);
+if (!plainFile.includes("alpha")) {
+  throw new Error("readFile of a normal file changed");
+}
+// The header line that used to precede the blocks was repeated back by the model.
+console.log(`[no prose header on agents blocks] ${dup.includes("delivered once per session") ? "NO" : "yes"}`);
+if (dup.includes("delivered once per session")) {
+  throw new Error("the agents prose header came back");
+}
+// Discovery still fires for a call that does not read the file itself. A separate
+// directory is needed because the call above already marked `nested` delivered
+// for this session, which is the behaviour under test elsewhere.
+mkdirSync(`${ROOT}/other`, { recursive: true });
+writeFileSync(`${ROOT}/other/AGENTS.md`, "# Other\nOther rules here.\n");
+const discovered = await call("code", { code: `const e = tools.listDir("other"); return e.entries.length;` });
+console.log(`[discovery still delivers on listDir] ${discovered.includes('path="other/AGENTS.md"') ? "yes" : "NO"}`);
+if (!discovered.includes('path="other/AGENTS.md"')) {
+  throw new Error("discovery stopped delivering the file");
+}
+
 async function call(name: string, toolArgs: Record<string, unknown>): Promise<string> {
   const result = await client.callTool({ name, arguments: toolArgs });
   const text = (result.content as Array<{ type: string; text?: string }>)
