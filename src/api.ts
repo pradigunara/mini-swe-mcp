@@ -139,8 +139,10 @@ function timed<R>(
  * without being reported.
  */
 export function createApi(remainingSeconds?: () => number, discovery?: Discovery) {
-  const run = (command: string, options: { cwd?: string; timeout?: number } = {}) =>
-    runCommand(command, { ...options, cap: remainingSeconds?.() });
+  const run = (
+    command: string,
+    options: { cwd?: string; timeout?: number; raw?: boolean } = {},
+  ) => runCommand(command, { ...options, cap: remainingSeconds?.() });
 
   /** The directory a path argument lives in, resolved, or undefined. */
   const dirOf = (input: string): string | undefined => {
@@ -187,7 +189,7 @@ export function createApi(remainingSeconds?: () => number, discovery?: Discovery
     // `run` deliberately does not discover. It is a shell command, and the path
     // it touches is only knowable from its arguments; guessing there would fire
     // on every `git status`. File tools know the directory, so they carry it.
-    run: (command: string, options: { cwd?: string; timeout?: number } = {}) =>
+    run: (command: string, options: { cwd?: string; timeout?: number; raw?: boolean } = {}) =>
       timed("run", command, () => run(command, options)),
   };
 }
@@ -219,11 +221,16 @@ NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARG
   tools.listDir(path?)                                 -> {path, entries, truncated}
   tools.glob(pattern, {path?})                         -> string[]
   tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?}) -> [{file, line, text}]
-  tools.run(command, {cwd?, timeout?})                 -> {code, output, timedOut, cwd, ms, argv}
+  tools.run(command, {cwd?, timeout?, raw?})          -> {code, output, timedOut, cwd, ms, argv, rtk?}
 
 \`run\` executes ONE command with no shell: no pipes, chaining, redirection, globbing, or
 expansion. Compose here instead; use \`cwd\` rather than \`cd\`, and \`tools.glob\` rather
 than a glob argument. \`timeout\` is in seconds, clamped to the time left in the \`code\`
 call, so a long command needs a larger \`code\` timeout too.
 Default ${DEFAULT_TIMEOUT}s, ceiling ${MAX_TIMEOUT}s, set by TINYSWE_MCP_TIMEOUT and
-TINYSWE_MCP_MAX_TIMEOUT.`;
+TINYSWE_MCP_MAX_TIMEOUT.
+
+When \`rtk\` is enabled on this server, the output of commands it filters (git, ls, wc,
+find, and similar) is a summary and the result carries \`rtk: true\`. Pass \`raw: true\` to
+get the output verbatim. Programs that wrap another program (shells, env, xargs, rtk,
+timeout, ...) are refused, because they would put the real program past the check.`;

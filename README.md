@@ -287,6 +287,44 @@ for (const f of tools.glob("**/*.ts")) {
 return results;
 ```
 
+### Filtering output with rtk (opt-in)
+
+[rtk](https://github.com/rtk-ai/rtk) is a separate CLI that rewrites the output of the commands it
+knows into a summary. Set `TINYSWE_MCP_RTK=1` to route `run` through it:
+
+```json
+"env": { "TINYSWE_MCP_ROOT": "/home/adiguna/projects/my-project", "TINYSWE_MCP_RTK": "1" }
+```
+
+It is off by default and never auto-detected, even when `rtk` is on `PATH`. A server that silently
+changed command output because an unrelated binary happened to be installed would be a surprise.
+
+Only commands with a filter are wrapped, so the flag means what it says:
+
+| Command | Wrapped | Output |
+| --- | --- | --- |
+| `git status` | yes | `* main...origin/main` instead of the full branch preamble |
+| `git log -n 20` | yes | 3,462 -> 1,448 bytes |
+| `ls -la` | yes | 1,899 -> 570 bytes |
+| `grep -rn`, `bun run test` | no | unchanged (measured as a no-op) |
+
+A wrapped result carries `rtk: true`, so the model can tell a summary from verbatim output. Pass
+`raw: true` to get the original:
+
+```js
+const full = await run("git log -n 20", { raw: true });   // rtk: undefined
+```
+
+`rtk` is refused as `argv[0]`, because it takes a program as its argument and would put the real
+program past the validation check. `raw: true` is the supported way to bypass filtering.
+
+Expect a limited gain. Most of this project's traffic is `bun` and `grep`, which rtk does not filter.
+The saving is real on `git` and directory listings, and small commands pay a few milliseconds for
+nothing, which is why the wrapping is narrow.
+
+rtk is a third-party binary; some of its components are BUSL-1.1, not MIT. It is not bundled or
+vendored here.
+
 ### Output encoding
 
 Structured results from `code` are **compact JSON**, inside one frame. There is no second encoding to
@@ -631,6 +669,11 @@ Read this before pointing it at a directory you care about.
   command string.
 - **Forbidden programs are refused by exact name**: `sudo`, `doas`, `su`, `mkfs`, `fdisk`, `dd of=/dev/...`,
   `shutdown`, and shells/interpreters (`sh`, `bash`, `env`, `xargs`, `find -exec`) that would restore chaining.
+- **Command wrappers are refused as a class.** A wrapper takes another program as an argument, so
+  allowing one puts the real program past the `argv[0]` check. `rtk`, `nohup`, `nice`, `timeout`,
+  `setsid`, `stdbuf`, `chroot`, `script`, `watch`, `flock`, `parallel`, and `unbuffer` are all refused
+  for this reason. `rtk bash -c '...'` used to run a shell while `bash -c '...'` was refused; the list
+  is the class rather than the one binary, so the next wrapper installed does not reopen it.
 - **Path arguments cannot escape `TINYSWE_MCP_ROOT`.** `../` traversal and symlinks pointing outside
   the root are rejected, including through a symlinked parent of a not-yet-existing file.
 - **stdin is closed**, so a command cannot consume the JSON-RPC pipe and corrupt the protocol.
@@ -776,5 +819,12 @@ case runs in a child process, because the module resolves the workspace root at 
   names the replacement at the moment it is needed, and the `init` pointer moved into that
   description because `instructions` does not survive a proxy. **Behaviour change:** a client that
   relied on the catalogue arriving in `instructions` must call `init`.
+- `v0.7.0` closes a wrapper bypass and adds optional `rtk` filtering. `rtk bash -c '...'` executed a
+  shell while `bash -c '...'` was refused, because the guard only checked `argv[0]`; the whole wrapper
+  class is now refused. `TINYSWE_MCP_RTK=1` routes `run` through `rtk`, which summarises the output of
+  the commands it filters, and a wrapped result carries `rtk: true` with `raw: true` to bypass it.
+  Filtering is narrow on purpose: only commands with a measured filter are wrapped, and `bun`, `grep`,
+  and `rg` were measured as no-ops. **Behaviour change:** `run("rtk ...")`, `run("timeout ...")`, and
+  similar wrapper invocations are now `BLOCKED`. Use `run(cmd, {timeout})` instead of `timeout`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

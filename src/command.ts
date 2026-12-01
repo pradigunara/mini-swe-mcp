@@ -26,6 +26,92 @@ export const DEFAULT_TIMEOUT = envSeconds("TINYSWE_MCP_TIMEOUT", 120);
 export const MAX_TIMEOUT = Math.max(DEFAULT_TIMEOUT, envSeconds("TINYSWE_MCP_MAX_TIMEOUT", 600));
 
 /**
+ * Commands `rtk` has a filter for, by program name.
+ *
+ * Wrapping everything was the first attempt and it was wrong twice: a `run()`
+ * of `echo` came back marked as filtered when nothing had been filtered, and
+ * every call paid rtk's startup for no gain. `rtk` passes unknown commands
+ * through untouched, so wrapping them only adds latency and a misleading flag.
+ *
+ * Derived from `rtk --help`, which lists the programs it proxies, and checked by
+ * measurement on a real repository:
+ *
+ *   ls -la        1899 -> 570     wc -l *.ts      687 -> 189
+ *   git status     509 -> 131     git log -n 20  3462 -> 1448
+ *   git diff      2563 -> 2106
+ *
+ * `grep`, `rg`, and `bun` were measured as no-ops (4693 -> 4693, 43497 -> 42908)
+ * and are left out. That is most of this project's own traffic, so expect the
+ * saving to be limited to git and directory listings. Our own `grep` and
+ * `listDir` tools are the better answer for searching anyway.
+ */
+const RTK_FILTERED_PROGRAMS = new Set([
+  "git",
+  "gh",
+  "glab",
+  "ls",
+  "tree",
+  "find",
+  "wc",
+  "diff",
+  "docker",
+  "kubectl",
+  "oc",
+  "psql",
+  "aws",
+  "pnpm",
+  "dotnet",
+  "deps",
+  "wget",
+  "json",
+]);
+
+/**
+ * Whether to route this command's output through `rtk` (github.com/rtk-ai/rtk).
+ *
+ * Off by default, and deliberately not auto-detected. rtk rewrites the output of
+ * the commands it knows into a summary, which is a real saving on a large `git
+ * log` but changes what the model reads. A server that silently altered command
+ * output because an unrelated binary happened to be on `PATH` would be a
+ * surprise, so the operator opts in.
+ */
+export function rtkEnabled(): boolean {
+  const raw = process.env.TINYSWE_MCP_RTK?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+/**
+ * `rtk` on `PATH`, or null. Cached because the answer cannot change while the
+ * process runs, and `Bun.which` walks `PATH` on every call.
+ */
+let rtkBinary: string | null | undefined;
+function rtkPath(): string | null {
+  if (rtkBinary === undefined) {
+    try {
+      rtkBinary = Bun.which("rtk");
+    } catch {
+      rtkBinary = null;
+    }
+  }
+  return rtkBinary;
+}
+
+/**
+ * Whether this argv should be wrapped.
+ *
+ * The caller's argv is validated *before* wrapping, so the wrapper cannot be
+ * used to smuggle a program past the checks: `rtk` is itself refused as argv[0]
+ * from the model, and the inner command is what `validateArgv` inspected. That
+ * ordering is the whole safety argument, so wrapping must never happen first.
+ */
+export function shouldWrapWithRtk(argv: string[]): boolean {
+  if (!rtkEnabled()) return false;
+  const program = path.basename(argv[0] ?? "");
+  if (!RTK_FILTERED_PROGRAMS.has(program)) return false;
+  return rtkPath() !== null;
+}
+
+/**
  * Characters that mean "chain, redirect, expand, or glob". The command string is
  * tokenized and executed WITHOUT a shell, so these can never be interpreted.
  * Rejecting them up front turns a silent behavioural surprise into a clear error.
@@ -75,6 +161,24 @@ const FORBIDDEN_PROGRAMS = new Map<string, string>([
   ["xargs", "shell chaining"],
   ["eval", "shell chaining"],
   ["exec", "shell chaining"],
+  // Command wrappers. Each of these takes a program to run as its own argument,
+  // so allowing one would put the real program past this check: `rtk bash -c ...`
+  // ran a shell while `bash -c ...` was refused. The list is the wrapper class
+  // rather than only the one that was found, because the next wrapper to be
+  // installed would reopen the same hole.
+  ["rtk", "command wrapper"],
+  ["nohup", "command wrapper"],
+  ["nice", "command wrapper"],
+  ["ionice", "command wrapper"],
+  ["stdbuf", "command wrapper"],
+  ["timeout", "command wrapper"],
+  ["setsid", "command wrapper"],
+  ["chroot", "command wrapper"],
+  ["script", "command wrapper"],
+  ["watch", "command wrapper"],
+  ["flock", "command wrapper"],
+  ["parallel", "command wrapper"],
+  ["unbuffer", "command wrapper"],
 ]);
 
 export type RunResult = {
@@ -84,6 +188,12 @@ export type RunResult = {
   cwd: string;
   ms: number;
   argv: string[];
+  /**
+   * True when the output passed through `rtk`, so it may be filtered rather
+   * than verbatim. Present only in that case; its absence means the output is
+   * exactly what the command wrote.
+   */
+  rtk?: true;
 };
 
 /**
@@ -196,7 +306,14 @@ function groupLeaderPrefix(): string[] {
  */
 export async function execArgv(
   argv: string[],
-  options: { cwd: string; timeout?: number; cwdLabel?: string; cap?: number },
+  options: {
+    cwd: string;
+    timeout?: number;
+    cwdLabel?: string;
+    cap?: number;
+    /** Spawn through `rtk`, which filters the output of the commands it knows. */
+    rtk?: boolean;
+  },
 ): Promise<RunResult> {
   const timeoutMs = clampTimeout(options.timeout, options.cap) * 1000;
   const dir = mkdtempSync(path.join(tmpdir(), "tinyswe-mcp-"));
@@ -204,13 +321,17 @@ export async function execArgv(
   const fd = openSync(outFile, "w");
   const started = Date.now();
   const label = options.cwdLabel ?? options.cwd;
+  const rtk = options.rtk === true;
+  // The model's argv is reported back either way; only the spawn differs, so a
+  // filtered result still names the command that was asked for.
+  const spawnArgv = rtk ? ["rtk", ...argv] : argv;
 
   let timedOut = false;
   try {
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn({
-        cmd: [...groupLeaderPrefix(), ...argv],
+        cmd: [...groupLeaderPrefix(), ...spawnArgv],
         cwd: options.cwd,
         env: process.env,
         stdin: "ignore",
@@ -221,7 +342,7 @@ export async function execArgv(
       const message = (error as { message?: string }).message ?? String(error);
       return {
         code: 127,
-        output: `failed to execute ${argv[0]}: ${message}`,
+        output: `failed to execute ${spawnArgv[0]}: ${message}`,
         timedOut: false,
         cwd: label,
         ms: Date.now() - started,
@@ -252,6 +373,7 @@ export async function execArgv(
       cwd: label,
       ms: Date.now() - started,
       argv,
+      ...(rtk ? { rtk: true as const } : {}),
     };
   } finally {
     closeSync(fd);
@@ -267,9 +389,11 @@ export async function execArgv(
  */
 export async function runCommand(
   command: string,
-  options: { cwd?: string; timeout?: number; cap?: number } = {},
+  options: { cwd?: string; timeout?: number; cap?: number; raw?: boolean } = {},
 ): Promise<RunResult> {
   const argv = tokenize(command);
+  // Validate before wrapping, never after: the wrapper takes a program as an
+  // argument, so a wrapped argv would hide the real program from this check.
   validateArgv(argv);
 
   const cwd = confine(options.cwd ?? ".");
@@ -277,10 +401,19 @@ export async function runCommand(
     throw new ToolError("NOT_A_DIRECTORY", `cwd is not a directory: ${options.cwd ?? "."}`);
   }
 
-  return execArgv(argv, { cwd, timeout: options.timeout, cwdLabel: relative(cwd), cap: options.cap });
+  return execArgv(argv, {
+    cwd,
+    timeout: options.timeout,
+    cwdLabel: relative(cwd),
+    cap: options.cap,
+    rtk: !options.raw && shouldWrapWithRtk(argv),
+  });
 }
 
 export function formatRun(result: RunResult): string {
+  // No rtk note here: this formats skill script runs, which execute a script
+  // directly and are never wrapped. A `code` call returns the RunResult itself,
+  // where `rtk: true` is the signal and API_DOC explains the `raw` escape.
   const header =
     `exit_code=${result.code} cwd=${result.cwd} ms=${result.ms}` +
     (result.timedOut

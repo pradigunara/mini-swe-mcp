@@ -88,6 +88,20 @@ async function call(name: string, toolArgs: Record<string, unknown>): Promise<st
 await call("code", { code: `return (await run("echo over-stdio")).output.trim();` });
 await call("code", { code: `try { await run("sudo id"); } catch (e) { return e.code; }` });
 await call("code", { code: `try { await run("ls | head"); } catch (e) { return e.code; }` });
+
+// A program that takes another program as an argument puts the real program past
+// the argv[0] check: `rtk bash -c 'echo pwned'` ran a shell while `bash -c ...`
+// was refused. The whole wrapper class is refused for that reason, so this
+// asserts the class rather than the one binary that happened to be installed.
+for (const wrapper of ["rtk", "env", "xargs", "timeout 5 echo hi", "nice echo hi", "nohup echo hi"]) {
+  const blocked = await call("code", {
+    code: `try { await run(${JSON.stringify(wrapper)}); return "RAN"; } catch (e) { return e.code; }`,
+  });
+  if (!blocked.includes("BLOCKED")) {
+    throw new Error(`wrapper not blocked: ${wrapper}`);
+  }
+}
+console.log(`\n[blocks the wrapper class] yes`);
 await call("code", {
   code: `
   const files = tools.glob("**/*.txt");
@@ -144,5 +158,55 @@ await call("skill", { action: "file", name: "exa-axi", path: "SKILL.md" });
 await call("skill", { action: "load", name: "../../etc/passwd" });
 
 await client.close();
+
+// The opt-in rtk path. Skipped when rtk is not installed, so the suite passes on
+// a machine without it. A second client is needed because the flag is read at
+// call time from the server's own environment.
+if (Bun.which("rtk")) {
+  const wrapped = new Client({ name: "smoke-rtk", version: "0.0.0" });
+  await wrapped.connect(
+    new StdioClientTransport({
+      command: command!,
+      args,
+      env: { ...process.env, TINYSWE_MCP_ROOT: ROOT, TINYSWE_MCP_RTK: "1" } as Record<string, string>,
+      stderr: "inherit",
+    }),
+  );
+  const ask = async (code: string) =>
+    (
+      (await wrapped.callTool({ name: "code", arguments: { code } })).content as Array<{ text?: string }>
+    )
+      .map((part) => part.text ?? "")
+      .join("\n");
+
+  // Exit code must survive the wrapper, or every `if (r.code === 0)` breaks.
+  const ok = await ask(`const r = await run("ls"); return { rtk: r.rtk ?? false, code: r.code };`);
+  console.log(`\n[rtk wraps a filtered command] ${ok.includes('"rtk":true') ? "yes" : "NO"}`);
+  if (!ok.includes('"rtk":true') || !ok.includes('"code":0')) {
+    throw new Error(`rtk did not pass through cleanly: ${ok}`);
+  }
+  // A command rtk has no filter for must not be wrapped: the flag would be a
+  // lie, and the startup cost would be paid for nothing.
+  const plain = await ask(`const r = await run("echo hello"); return { rtk: r.rtk ?? false, out: r.output.trim() };`);
+  console.log(`[leaves unfiltered commands alone] ${plain.includes('"rtk":false') && plain.includes("hello") ? "yes" : "NO"}`);
+  if (!plain.includes('"rtk":false') || !plain.includes("hello")) {
+    throw new Error(`unfiltered command was wrapped anyway: ${plain}`);
+  }
+  const failed = await ask(`const r = await run("git rev-parse --verify nope"); return { code: r.code };`);
+  console.log(`[rtk keeps the exit code] ${failed.includes('"code":128') ? "yes" : "NO"}`);
+  if (!failed.includes('"code":128')) {
+    throw new Error(`rtk lost the exit code: ${failed}`);
+  }
+  // `raw` is the escape, since rtk itself is refused as argv[0].
+  const raw = await ask(`const r = await run("ls", { raw: true }); return { rtk: r.rtk ?? false };`);
+  console.log(`[raw bypasses rtk] ${raw.includes('"rtk":false') ? "yes" : "NO"}`);
+  if (!raw.includes('"rtk":false')) {
+    throw new Error(`raw did not bypass rtk: ${raw}`);
+  }
+  await wrapped.close();
+} else {
+  console.log("\n[rtk not installed, opt-in path skipped]");
+}
+
 rmSync(ROOT, { recursive: true, force: true });
 console.log("\nSMOKE PASSED");
