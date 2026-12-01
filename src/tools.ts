@@ -153,6 +153,16 @@ export function grep(
 
   const regex = new RegExp(options.fixed ? escapeRegex(pattern) : pattern, options.ignoreCase ? "i" : "");
   const matcher = options.glob ? new Bun.Glob(options.glob) : null;
+  /**
+   * A glob with no slash filters by file name at any depth.
+   *
+   * This is what `rg -g '*.ts'` does, and it is what the caller means: the
+   * obvious way to write "TypeScript files" must not silently mean "TypeScript
+   * files directly in this one directory". Matching the whole relative path made
+   * `glob: "*.ts"` return nothing for a nested tree, and an empty result reads as
+   * "no matches" rather than as a filter mistake.
+   */
+  const matchByName = options.glob !== undefined && !options.glob.includes("/");
 
   const hits: GrepHit[] = [];
   const walk = (dir: string): void => {
@@ -165,7 +175,7 @@ export function grep(
         continue;
       }
       if (!entry.isFile() || isBinary(full)) continue;
-      if (matcher && !matcher.match(path.relative(base, full))) continue;
+      if (matcher && !matcher.match(matchByName ? entry.name : path.relative(base, full))) continue;
 
       const lines = readFileSync(full, "utf8").split("\n");
       for (let index = 0; index < lines.length; index += 1) {

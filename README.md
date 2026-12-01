@@ -262,6 +262,12 @@ Replace them with the right call rather than working around the restriction:
 | `ls *.txt` | `tools.glob("**/*.txt")` |
 | `grep -r pat` | `tools.grep("pat")` |
 
+`grep`'s `glob` filter follows ripgrep: a pattern with no slash matches the file name at any depth,
+so `glob: "*.ts"` means "TypeScript files anywhere under `path`", the same as `rg -g '*.ts'`. A pattern
+with a slash is matched against the path relative to `path`. Before this, `*.ts` was matched against
+the whole relative path, which only matched files directly inside `path` and returned nothing for a
+nested tree — an empty result that read as "no matches" rather than as a filter mistake.
+
 Failures throw, so they can be handled rather than parsed:
 
 ```js

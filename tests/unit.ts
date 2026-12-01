@@ -130,6 +130,19 @@ check("greps across subdirs", hits.some((h) => h.file.includes("sub/app.ts")), J
 const fixedHits = grep("console.log(x)", { fixed: true });
 check("greps literally when fixed", fixedHits.length === 1, JSON.stringify(fixedHits));
 
+// A glob with no slash filters by file name at any depth, the way `rg -g '*.ts'`
+// does. Matching it against the whole relative path meant `*.ts` only matched
+// files directly in the base directory, so a nested tree returned nothing:
+// reported as `grep('pack', {path: 'lucia', glob: '*.ts'})` -> 0 hits while the
+// same search found 22 files. Silently empty is the worst failure mode here,
+// because the model reports "no matches" and moves on.
+const nested = grep("console\\.log", { glob: "*.ts" });
+check("a bare glob matches at any depth", nested.length >= 1, JSON.stringify(nested));
+const anchored = grep("console\\.log", { glob: "**/*.ts" });
+check("a slashed glob still matches on the path", anchored.length >= 1, JSON.stringify(anchored));
+const wrongType = grep("console\\.log", { glob: "*.md" });
+check("a non-matching glob still filters", wrongType.length === 0, JSON.stringify(wrongType));
+
 console.log("\n== code sandbox ==");
 const composed = await runCode(`
   const files = tools.glob("**/*.txt");
