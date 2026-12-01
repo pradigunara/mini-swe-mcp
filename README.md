@@ -252,6 +252,19 @@ await run("echo x > out.txt") -> BAD_ARGUMENT (found: >)
 await run("ls *.txt")         -> BAD_ARGUMENT (found: *)
 ```
 
+**Only unquoted operators are refused.** A quoted one is data, because no shell exists to interpret
+it, so it reaches the program as one character of one argument:
+
+```js
+await run("echo 'a|b'")            // prints a|b
+await run("rg -g '*.ts' 'a|b' .")  // works: rg gets the pattern it expects
+await run("find . -name '*.ts'")   // works
+```
+
+The check used to run on the raw string, which made `run` unable to express the commands it exists
+for: any regex alternation, glob pattern, or lookbehind was rejected before tokenizing. Unquoted
+operators are still refused, since that is the case where a caller expects a shell that is not there.
+
 Replace them with the right call rather than working around the restriction:
 
 | Instead of | Use |
@@ -277,6 +290,41 @@ to distinguish that from a real total.
 
 **Behaviour change:** `for (const f of tools.glob(...))` is now `for (const f of
 tools.glob(...).paths)`, and `grep(...).length` is now `grep(...).matches.length`.
+
+### Why `grep` is not ripgrep
+
+`grep` walks the tree itself and matches with JavaScript `RegExp`. It does not shell out to `rg` or
+`grep`, and the measurements say that is the right call:
+
+| Search, `lucia` (285 `.ts` files, 114 MB tree) | Time |
+| --- | --- |
+| `tools.grep(..., {glob: "*.ts"})` | 32ms |
+| `rg -g '*.ts'` (includes spawn) | 25ms |
+| `rg --no-ignore --hidden` (same files we search) | 135ms |
+| `tools.grep(...)` with no glob filter | 113ms |
+
+The second and third rows are the point: **ripgrep's speed comes from `.gitignore`, not from being
+native.** Told to search everything, which is what this tool does, it is slower than the hand-rolled
+walk. Three reasons not to switch:
+
+- **Availability.** `rg` is not part of a base system. On the machine this was measured on it comes
+  from a devbox profile, so a fallback path would be needed anyway, and two code paths mean two
+  behaviours for the same call.
+- **Regex dialect.** `rg` uses the Rust regex crate, which rejects lookbehind and backreferences:
+  `rg '(?<=card)pack'` exits 2 with a parse error. Models write those patterns. Ours supports them.
+- **No dependency to keep working.** A search tool that fails because a binary moved is worse than one
+  that is 7ms slower.
+
+The walk itself was fixed to earn that number. It read every file in the tree before applying the
+`glob` filter, and read each file twice (once to sniff for binary content, once to match), so 97.7% of
+the bytes it read belonged to files the filter then rejected. The filter now runs on the name before
+any I/O, and each file is read once.
+
+If you do want ripgrep's semantics, `run` reaches it, including its `.gitignore` handling:
+
+```js
+return await run("rg -n -g '*.ts' 'cardPack|cardpack' lucia");
+```
 
 Failures throw, so they can be handled rather than parsed:
 
@@ -927,5 +975,12 @@ case runs in a child process, because the module resolves the workspace root at 
   `{paths, truncated}` and `{matches, truncated}` now, because a bare array cannot carry a truncation
   flag and a capped result was indistinguishable from a complete one. **Behaviour change:**
   `tools.glob(...)` is now `tools.glob(...).paths`, and `grep(...)` is `grep(...).matches`.
+- `v0.7.4` fixes a `run` restriction that made the tool unable to express its own use cases: the
+  shell-operator check ran on the raw command string, so any quoted `|`, `*`, `(`, `)`, or `$` was
+  rejected. `run("rg -g '*.ts' 'a|b' .")` and `run("find . -name '*.ts'")` both failed with
+  `BAD_ARGUMENT`. Since there is no shell, a quoted operator is data, so the check now applies only to
+  unquoted occurrences; unquoted chaining is still refused. `grep` is also about 3.4x faster (109ms to
+  32ms on a 285-file tree) because the `glob` filter now runs before any file is read, and each file
+  is read once instead of twice.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

@@ -65,6 +65,21 @@ await expectThrow("rejects command substitution", () => runCommand("echo $(id -u
 await expectThrow("rejects backticks", () => runCommand("echo `id -un`"), "BAD_ARGUMENT");
 await expectThrow("rejects glob expansion", () => runCommand("ls *.txt"), "BAD_ARGUMENT");
 
+// Quoted shell metacharacters are literal data, because no shell ever sees them.
+// The check used to run on the raw string, so a quoted alternation or regex was
+// rejected and `run` could not express `rg 'a|b'`, `find -name '*.ts'`, or a
+// lookbehind. Nothing is expanded here, so a quoted `|` is just a character.
+const quotedPipe = await runCommand("echo 'a|b'");
+check("allows a quoted pipe", quotedPipe.output.trim() === "a|b", quotedPipe.output.trim());
+const quotedGlob = await runCommand("echo '*.ts'");
+check("allows a quoted glob", quotedGlob.output.trim() === "*.ts", quotedGlob.output.trim());
+const quotedParen = await runCommand("echo '(?<=x)y'");
+check("allows a quoted lookbehind", quotedParen.output.trim() === "(?<=x)y", quotedParen.output.trim());
+// Unquoted operators are still refused: that is the confusing case the guard exists for.
+await expectThrow("still rejects an unquoted pipe", () => runCommand("ls | head"), "BAD_ARGUMENT");
+await expectThrow("still rejects an unquoted redirect", () => runCommand("echo x > f"), "BAD_ARGUMENT");
+await expectThrow("still rejects an unquoted glob", () => runCommand("ls *.txt"), "BAD_ARGUMENT");
+
 await expectThrow("blocks sudo as argv[0]", () => runCommand("sudo id"), "BLOCKED");
 await expectThrow("blocks shell re-entry", () => runCommand("sh -c id"), "BLOCKED");
 await expectThrow("blocks env wrapper", () => runCommand("env FOO=1 id"), "BLOCKED");

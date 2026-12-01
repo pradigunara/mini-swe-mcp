@@ -206,20 +206,17 @@ export type RunResult = {
  * There is no expansion of any kind: `$VAR`, `~`, and `*` stay literal. Since the
  * command runs without a shell, that is the truthful behaviour rather than a
  * limitation to work around.
+ *
+ * Shell operators are rejected only when they are UNQUOTED. A quoted `|` is data:
+ * no shell exists to interpret it, so it reaches the program as one character of
+ * one argument. The check used to run on the raw string, which made `run` unable
+ * to express `rg 'a|b'`, `find -name '*.ts'`, or any lookbehind — the very
+ * commands this tool exists to run. Unquoted operators are still refused, since
+ * that is the case where a caller expects a shell that is not there.
  */
 export function tokenize(command: string): string[] {
-  if (SHELL_OPERATORS.test(command)) {
-    const found = command.match(new RegExp(SHELL_OPERATORS.source, "g"))?.join(" ") ?? "";
-    throw new ToolError(
-      "BAD_ARGUMENT",
-      `shell operators are not supported (found: ${found}). ` +
-        "This tool runs one command with no shell, so chaining, redirection, expansion, and " +
-        "globbing are unavailable. Use the code tool to compose calls, tools.glob for " +
-        "globbing, and the cwd argument instead of cd.",
-    );
-  }
-
   const argv: string[] = [];
+  const operators = new Set<string>();
   let current = "";
   let quote: '"' | "'" | null = null;
   let hasToken = false;
@@ -237,6 +234,10 @@ export function tokenize(command: string): string[] {
       hasToken = true;
       continue;
     }
+    if (SHELL_OPERATORS.test(char)) {
+      operators.add(char);
+      continue;
+    }
     if (/\s/.test(char)) {
       if (hasToken) {
         argv.push(current);
@@ -250,6 +251,17 @@ export function tokenize(command: string): string[] {
   }
 
   if (quote) throw new ToolError("BAD_ARGUMENT", `unterminated ${quote} quote in command`);
+  if (operators.size) {
+    const found = [...operators].join(" ");
+    throw new ToolError(
+      "BAD_ARGUMENT",
+      `shell operators are not supported outside quotes (found: ${found}). ` +
+        "This tool runs one command with no shell, so chaining, redirection, expansion, and " +
+        "globbing are unavailable. Use the code tool to compose calls, tools.glob for " +
+        "globbing, and the cwd argument instead of cd. Quote the character to pass it " +
+        "literally to the program.",
+    );
+  }
   if (hasToken) argv.push(current);
   if (!argv.length) throw new ToolError("BAD_ARGUMENT", "command is empty");
   return argv;
