@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 import { ToolError, clip, confine, relative } from "./workspace.ts";
@@ -20,7 +20,21 @@ const MAX_LIST_ENTRIES = 500;
  */
 const MAX_GREP_HITS = 500;
 const MAX_GLOB_ENTRIES = 500;
-const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build"]);
+
+/**
+ * Never searched, even with `all`. Version-control internals are binary objects
+ * and a walk of them cannot produce a useful match.
+ */
+const ALWAYS_SKIP = new Set([".git"]);
+
+/**
+ * Skipped only when there is no `.gitignore` to consult.
+ *
+ * In a repository the ignore rules are the authority, and git already excludes
+ * these. This list exists for the non-repository case, where a walk has nothing
+ * else to go on and `node_modules` alone can be a hundred thousand files.
+ */
+const HEURISTIC_SKIP = new Set([...ALWAYS_SKIP, "node_modules", ".venv", "__pycache__", "dist", "build"]);
 
 export type DirEntry = { name: string; type: "dir" | "file"; size?: number };
 export type GrepHit = { file: string; line: number; text: string };
@@ -39,6 +53,86 @@ function isBinary(file: string): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Files git would search, relative to `base`, or null when `base` is not inside a
+ * work tree.
+ *
+ * `--cached --others --exclude-standard` is exactly "tracked plus untracked, minus
+ * ignored", which is what respecting `.gitignore` means. It also picks up
+ * `.git/info/exclude` and the user's global ignore file, which a hand-rolled
+ * `.gitignore` parser would miss.
+ *
+ * Run with `cwd: base`, git scopes to that directory and returns paths relative to
+ * it, so a subdirectory search needs no repository-root resolution.
+ *
+ * Measured at 6ms for a 288-file repository, and 4ms to fail outside one, so the
+ * fallback costs nothing.
+ */
+function gitListedFiles(base: string): string[] | null {
+  let stdout: string;
+  try {
+    const proc = Bun.spawnSync({
+      cmd: ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      cwd: base,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    if (proc.exitCode !== 0) return null;
+    stdout = proc.stdout.toString();
+  } catch {
+    // No git on PATH, or a cwd that disappeared. Fall back to a walk.
+    return null;
+  }
+  return stdout.split("\0").filter(Boolean).map((entry) => path.resolve(base, entry));
+}
+
+/** Every regular file under `base`, skipping the named directories. */
+function walkFiles(base: string, skip: Set<string>): string[] {
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skip.has(entry.name)) walk(full);
+        continue;
+      }
+      // `isFile()` is false for a symlink, so a link out of the workspace is
+      // never read. `git ls-files` does list symlinks, so the caller filters
+      // those too rather than relying on this alone.
+      if (entry.isFile()) files.push(full);
+    }
+  };
+  walk(base);
+  return files;
+}
+
+/**
+ * The files a search should consider, applying `.gitignore` unless asked not to.
+ *
+ * Returns the enumerator's result plus whether the ignore rules were applied, so
+ * the caller can tell a filtered list from a complete one.
+ *
+ * An explicit `path` wins over the ignore rules. `grep("x", {path: "build"})` is
+ * a request for `build`, and returning nothing because `build/` is in
+ * `.gitignore` would read as "no matches" when the caller pointed at the
+ * directory on purpose. That case is detected from the same git call: if git
+ * lists no files for a directory that has some, the directory itself is ignored,
+ * so fall back to walking it.
+ */
+function searchFiles(base: string, all: boolean): { files: string[]; filtered: boolean } {
+  if (all) return { files: walkFiles(base, ALWAYS_SKIP), filtered: false };
+  const listed = gitListedFiles(base);
+  if (listed === null) return { files: walkFiles(base, HEURISTIC_SKIP), filtered: false };
+  if (listed.length === 0) {
+    const walked = walkFiles(base, HEURISTIC_SKIP);
+    // A directory with files that git will not list is itself ignored, so honor
+    // the explicit path. An empty directory just stays empty.
+    if (walked.length > 0) return { files: walked, filtered: false };
+  }
+  return { files: listed, filtered: true };
 }
 
 export function readFile(
@@ -147,10 +241,13 @@ export function listDir(input = "."): { path: string; entries: DirEntry[]; trunc
   return { path: relative(target), entries, truncated: all.length > entries.length };
 }
 
-export type GlobResult = { paths: string[]; truncated: boolean };
-export type GrepResult = { matches: GrepHit[]; truncated: boolean };
+export type GlobResult = { paths: string[]; truncated: boolean; ignored: boolean };
+export type GrepResult = { matches: GrepHit[]; truncated: boolean; ignored: boolean };
 
-export function glob(pattern: string, options: { path?: string } = {}): GlobResult {
+export function glob(
+  pattern: string,
+  options: { path?: string; all?: boolean } = {},
+): GlobResult {
   const base = confine(options.path ?? ".");
   try {
     if (!statSync(base).isDirectory()) throw new ToolError("NOT_A_DIRECTORY", `not a directory: ${options.path}`);
@@ -159,21 +256,38 @@ export function glob(pattern: string, options: { path?: string } = {}): GlobResu
     throw new ToolError("NOT_FOUND", `not a directory: ${options.path ?? "."}`);
   }
 
+  // Same file set as `grep`, so the two cannot disagree about what exists.
+  // `Bun.Glob` does not read `.gitignore` (verified), so without this a glob
+  // listed a build directory that grep then refused to search.
+  const { files: candidates, filtered } = searchFiles(base, options.all === true);
+  const allowed = filtered ? new Set(candidates) : null;
+
   const found: string[] = [];
   let truncated = false;
   for (const match of new Bun.Glob(pattern).scanSync({ cwd: base, onlyFiles: true })) {
+    const full = path.resolve(base, match);
+    // Outside a repository `allowed` is null and nothing is filtered, which is
+    // the same fallback `grep` takes.
+    if (allowed && !allowed.has(full)) continue;
     if (found.length >= MAX_GLOB_ENTRIES) {
       truncated = true;
       break;
     }
     found.push(path.join(relative(base), match));
   }
-  return { paths: found.sort(), truncated };
+  return { paths: found.sort(), truncated, ignored: filtered };
 }
 
 export function grep(
   pattern: string,
-  options: { path?: string; glob?: string; ignoreCase?: boolean; fixed?: boolean } = {},
+  options: {
+    path?: string;
+    glob?: string;
+    ignoreCase?: boolean;
+    fixed?: boolean;
+    /** Search ignored files too, the way `rg --no-ignore` does. */
+    all?: boolean;
+  } = {},
 ): GrepResult {
   const base = confine(options.path ?? ".");
 
@@ -191,49 +305,45 @@ export function grep(
   const matchByName = options.glob !== undefined && !options.glob.includes("/");
 
   const hits: GrepHit[] = [];
-  // Set only when the cap actually stopped the walk, so an exact-boundary result
+  // Set only when the cap actually stopped the search, so an exact-boundary result
   // is not reported as cut. Under-reporting truncation is the failure worth
   // avoiding: the model narrows a search it was told is partial, but it will
   // trust a list it was told is complete.
   let truncated = false;
-  const walk = (dir: string): void => {
-    if (truncated) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (truncated) return;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) walk(full);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      // Filter on the name before touching the file. This used to run after the
-      // binary sniff, so every file in the tree was read in full and then thrown
-      // away: on a 114 MB repository, 97.7% of the bytes read belonged to files
-      // the glob rejected. The check is pure string work, so it belongs first.
-      if (matcher && !matcher.match(matchByName ? entry.name : path.relative(base, full))) continue;
 
-      // One read, not two. The binary sniff used to read the whole file and the
-      // match loop read it again.
-      let buffer: Buffer;
-      try {
-        if (statSync(full).size > MAX_SEARCH_BYTES) continue;
-        buffer = readFileSync(full);
-      } catch {
-        continue;
-      }
-      if (buffer.subarray(0, BINARY_SNIFF_BYTES).includes(0)) continue;
+  /** Search one file. Returns false when the hit cap has been reached. */
+  const searchFile = (full: string): boolean => {
+    // Filter on the name before touching the file. This used to run after the
+    // binary sniff, so every file in the tree was read in full and then thrown
+    // away: on a 114 MB repository, 97.7% of the bytes read belonged to files
+    // the glob rejected. The check is pure string work, so it belongs first.
+    const name = path.basename(full);
+    if (matcher && !matcher.match(matchByName ? name : path.relative(base, full))) return true;
 
-      const lines = buffer.toString("utf8").split("\n");
-      for (let index = 0; index < lines.length; index += 1) {
-        if (regex.test(lines[index] ?? "")) {
-          if (hits.length >= MAX_GREP_HITS) {
-            truncated = true;
-            return;
-          }
-          hits.push({ file: relative(full), line: index + 1, text: lines[index] ?? "" });
-        }
-      }
+    // One read, not two. The binary sniff used to read the whole file and the
+    // match loop read it again. `lstat` keeps a symlink out of the results, which
+    // matters for the git path: `git ls-files` lists symlinks, so a link pointing
+    // at /etc/passwd would otherwise be read here.
+    let buffer: Buffer;
+    try {
+      const stats = lstatSync(full);
+      if (!stats.isFile() || stats.size > MAX_SEARCH_BYTES) return true;
+      buffer = readFileSync(full);
+    } catch {
+      return true;
     }
+    if (buffer.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return true;
+
+    const lines = buffer.toString("utf8").split("\n");
+    for (let index = 0; index < lines.length; index += 1) {
+      if (!regex.test(lines[index] ?? "")) continue;
+      if (hits.length >= MAX_GREP_HITS) {
+        truncated = true;
+        return false;
+      }
+      hits.push({ file: relative(full), line: index + 1, text: lines[index] ?? "" });
+    }
+    return true;
   };
 
   let stat;
@@ -244,14 +354,18 @@ export function grep(
   }
 
   if (stat.isFile()) {
-    const lines = readFileSync(base, "utf8").split("\n");
-    lines.forEach((line, index) => {
-      if (regex.test(line)) hits.push({ file: relative(base), line: index + 1, text: line });
-    });
-  } else {
-    walk(base);
+    searchFile(base);
+    return { matches: hits, truncated, ignored: false };
   }
-  return { matches: hits, truncated };
+
+  // Respect `.gitignore` by default, like ripgrep does, so a search does not
+  // spend its budget on build output and agent scratch directories. `all: true`
+  // is the escape, and it is also what a non-repository falls back to.
+  const { files: candidates, filtered } = searchFiles(base, options.all === true);
+  for (const file of candidates) {
+    if (!searchFile(file)) break;
+  }
+  return { matches: hits, truncated, ignored: filtered };
 }
 
 function escapeRegex(text: string): string {

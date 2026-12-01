@@ -282,7 +282,7 @@ the whole relative path, which only matched files directly inside `path` and ret
 nested tree — an empty result that read as "no matches" rather than as a filter mistake.
 
 **`glob` and `grep` return an object, and say when they stopped early.** `glob` gives
-`{paths, truncated}`, `grep` gives `{matches, truncated}`, matching `listDir`'s
+`{paths, truncated, ignored}`, `grep` gives `{matches, truncated, ignored}`, matching `listDir`'s
 `{path, entries, truncated}`. The cap is 500 for all three. It used to be a bare array, which cannot
 carry the flag: `JSON.stringify` drops extra properties on an array, so a `truncated` attached to one
 is invisible to the client. A 600-file directory reported exactly 500 paths and 500 hits, with nothing
@@ -298,14 +298,14 @@ tools.glob(...).paths)`, and `grep(...).length` is now `grep(...).matches.length
 
 | Search, `lucia` (285 `.ts` files, 114 MB tree) | Time |
 | --- | --- |
-| `tools.grep(..., {glob: "*.ts"})` | 32ms |
+| `tools.grep(..., {glob: "*.ts"})`, ignoring `.gitignore` matches | 24ms |
 | `rg -g '*.ts'` (includes spawn) | 25ms |
-| `rg --no-ignore --hidden` (same files we search) | 135ms |
-| `tools.grep(...)` with no glob filter | 113ms |
+| `tools.grep(..., {glob: "*.ts", all: true})` | 31ms |
+| `rg --no-ignore --hidden` (same files) | 135ms |
 
-The second and third rows are the point: **ripgrep's speed comes from `.gitignore`, not from being
-native.** Told to search everything, which is what this tool does, it is slower than the hand-rolled
-walk. Three reasons not to switch:
+The last two rows are the point: **ripgrep's speed comes from `.gitignore`, not from being native.**
+Told to search everything, it is slower than the hand-rolled walk. So the walk stays, and it reads
+`.gitignore` the same way ripgrep does. Three reasons not to switch outright:
 
 - **Availability.** `rg` is not part of a base system. On the machine this was measured on it comes
   from a devbox profile, so a fallback path would be needed anyway, and two code paths mean two
@@ -313,14 +313,41 @@ walk. Three reasons not to switch:
 - **Regex dialect.** `rg` uses the Rust regex crate, which rejects lookbehind and backreferences:
   `rg '(?<=card)pack'` exits 2 with a parse error. Models write those patterns. Ours supports them.
 - **No dependency to keep working.** A search tool that fails because a binary moved is worse than one
-  that is 7ms slower.
+  that is a few milliseconds slower.
 
-The walk itself was fixed to earn that number. It read every file in the tree before applying the
-`glob` filter, and read each file twice (once to sniff for binary content, once to match), so 97.7% of
-the bytes it read belonged to files the filter then rejected. The filter now runs on the name before
-any I/O, and each file is read once.
+### `.gitignore` is respected, with an escape
 
-If you do want ripgrep's semantics, `run` reaches it, including its `.gitignore` handling:
+`glob` and `grep` search only files git would search: tracked plus untracked, minus ignored. That
+excludes `.git/info/exclude` and your global ignore file too, because the list comes from
+`git ls-files -z --cached --others --exclude-standard` rather than from parsing `.gitignore` by hand.
+Measured at 6ms for a 288-file repository.
+
+```js
+tools.grep("TODO", { path: "src" })             // skips node_modules, dist, and .agent
+tools.grep("TODO", { path: "src", all: true })  // searches them too
+tools.glob("**/*.ts", { path: "src" })          // same file set as grep
+```
+
+Both return `ignored: true` when the rules were applied, so a model that suspects a missing file knows
+to retry with `all: true` instead of concluding the file is absent. Three deliberate exceptions:
+
+- **An explicit `path` wins.** `grep("x", { path: "build" })` searches `build` even when `build/` is
+  ignored, because the caller pointed at that directory on purpose. That case is detected from the
+  same git call: if git lists no files for a directory that has some, the directory itself is ignored.
+- **Outside a repository** there is nothing to consult, so a walk runs with a fixed skip list
+  (`.git`, `node_modules`, `.venv`, `__pycache__`, `dist`, `build`).
+- **`all: true`** skips only `.git`, since a search of version-control objects cannot be useful.
+
+`glob` needed the same filter separately: `Bun.Glob` does not read `.gitignore` (verified), so it
+listed a build directory that `grep` then refused to search. Both now share one enumerator, and a test
+asserts they return the same file set.
+
+The walk itself was also fixed. It read every file in the tree before applying the `glob` filter, and
+read each file twice (once to sniff for binary content, once to match), so 97.7% of the bytes it read
+belonged to files the filter then rejected. The filter now runs on the name before any I/O, and each
+file is read once.
+
+If you want ripgrep's exact output, `run` reaches it:
 
 ```js
 return await run("rg -n -g '*.ts' 'cardPack|cardpack' lucia");
@@ -982,5 +1009,15 @@ case runs in a child process, because the module resolves the workspace root at 
   unquoted occurrences; unquoted chaining is still refused. `grep` is also about 3.4x faster (109ms to
   32ms on a 285-file tree) because the `glob` filter now runs before any file is read, and each file
   is read once instead of twice.
+- `v0.8.0` makes `glob` and `grep` respect `.gitignore`, with `all: true` as the escape. The file list
+  comes from `git ls-files -z --cached --others --exclude-standard`, so `.git/info/exclude` and the
+  global ignore file count too, and it costs 6ms. On this repository a `.ts` search drops from 246
+  hits to 237 and from 31ms to 24ms, matching `rg -g '*.ts'` exactly. Both tools now return
+  `ignored: true` when the rules applied, so a missing file is never silent. `glob` needed the filter
+  separately, because `Bun.Glob` does not read `.gitignore`: it listed a build directory that `grep`
+  then refused to search, and a test now asserts they return the same file set. An explicit `path`
+  inside an ignored directory is still searched, since the caller pointed at it on purpose.
+  **Behaviour change:** a file that is gitignored no longer appears in `glob` or `grep` output unless
+  you pass `all: true`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

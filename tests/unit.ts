@@ -173,6 +173,66 @@ const cappedGrep = grep("needle", { path: many });
 check("caps a large grep", cappedGrep.matches.length === 500, `matches=${cappedGrep.matches.length}`);
 check("reports the grep as truncated", cappedGrep.truncated === true, JSON.stringify({ truncated: cappedGrep.truncated }));
 
+// A search respects .gitignore by default, the way `rg` does, so a build
+// directory or agent scratch space does not spend the hit budget. `all: true` is
+// the escape and must find what the default hides, or the default is a trap: an
+// empty result would read as "not present" when the file is merely ignored.
+const repo = `${ROOT}/repo`;
+mkdirSync(`${repo}/src`, { recursive: true });
+mkdirSync(`${repo}/.scratch`, { recursive: true });
+writeFileSync(`${repo}/.gitignore`, ".scratch/\n");
+writeFileSync(`${repo}/src/keep.ts`, "export const needleInSrc = 1;\n");
+writeFileSync(`${repo}/.scratch/hidden.ts`, "export const needleInScratch = 1;\n");
+writeFileSync(`${repo}/untracked.ts`, "export const needleUntracked = 1;\n");
+const gitInit = Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: repo, stdout: "ignore", stderr: "ignore" });
+check("test repo initialised", gitInit.exitCode === 0, `exit=${gitInit.exitCode}`);
+
+const defaultSearch = grep("needle", { path: repo });
+check("skips an ignored directory", !defaultSearch.matches.some((h) => h.file.includes(".scratch")), JSON.stringify(defaultSearch.matches));
+check("keeps tracked files", defaultSearch.matches.some((h) => h.file.includes("src/keep.ts")), JSON.stringify(defaultSearch.matches));
+// An untracked but not ignored file is still searchable, which is the difference
+// between "respects gitignore" and "only searches committed files".
+check("keeps untracked files", defaultSearch.matches.some((h) => h.file.includes("untracked.ts")), JSON.stringify(defaultSearch.matches));
+
+const allSearch = grep("needle", { path: repo, all: true });
+check("all:true finds ignored files", allSearch.matches.some((h) => h.file.includes(".scratch/hidden.ts")), JSON.stringify(allSearch.matches));
+check("all:true still finds the rest", allSearch.matches.some((h) => h.file.includes("src/keep.ts")), JSON.stringify(allSearch.matches));
+
+// `glob` must agree with `grep`, or the two tools in one API disagree about which
+// files exist. Bun's glob does not read .gitignore, so this needed the same
+// filter: a glob used to list a build directory that grep then refused to search.
+mkdirSync(`${repo}/build`, { recursive: true });
+writeFileSync(`${repo}/build/gen.ts`, "export const needleInBuild = 1;\n");
+writeFileSync(`${repo}/.gitignore`, ".scratch/\nbuild/\n");
+const globDefault = glob("**/*.ts", { path: repo });
+check("glob skips ignored paths", !globDefault.paths.some((p) => p.includes("build/")), JSON.stringify(globDefault.paths));
+check("glob keeps the rest", globDefault.paths.some((p) => p.includes("src/keep.ts")), JSON.stringify(globDefault.paths));
+const globAll = glob("**/*.ts", { path: repo, all: true });
+check("glob all:true lists ignored paths", globAll.paths.some((p) => p.includes("build/gen.ts")), JSON.stringify(globAll.paths));
+check(
+  "glob and grep agree on the file set",
+  JSON.stringify(globDefault.paths.sort()) ===
+    JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.file))].sort()),
+  `glob=${JSON.stringify(globDefault.paths)} grep=${JSON.stringify([...new Set(grep("needle", { path: repo }).matches.map((m) => m.file))])}`,
+);
+
+// The result says when ignore rules were applied, so a model that suspects a
+// missing file knows to retry with all:true instead of concluding it is absent.
+check("reports that ignore rules applied", defaultSearch.ignored === true, JSON.stringify({ ignored: defaultSearch.ignored }));
+check("all:true reports no filtering", allSearch.ignored === false, JSON.stringify({ ignored: allSearch.ignored }));
+
+// An explicit path into an ignored directory wins. Returning nothing because
+// `build/` is in .gitignore would read as "no matches" when the caller pointed at
+// that directory on purpose.
+const insideIgnored = grep("needle", { path: `${repo}/build` });
+check("an explicit path inside an ignored dir is searched", insideIgnored.matches.length === 1, JSON.stringify(insideIgnored));
+check("and is not reported as filtered", insideIgnored.ignored === false, JSON.stringify({ ignored: insideIgnored.ignored }));
+
+// Outside a work tree there is no ignore file to consult, so the heuristic skip
+// list is the fallback. It must not silently return nothing.
+const loose = grep("needle", { path: many });
+check("searches outside a repository", loose.matches.length === 500, `matches=${loose.matches.length}`);
+
 console.log("\n== code sandbox ==");
 const composed = await runCode(`
   const files = tools.glob("**/*.txt").paths;

@@ -274,14 +274,14 @@ workspace root. Failures throw an Error with \`code\`: ESCAPES_ROOT, NOT_FOUND, 
 NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARGUMENT.
 
   tools.readFile(path, {offset?, limit?})              tools.listDir(path?)
-  tools.writeFile(path, content)                       tools.glob(pattern, {path?})
-  tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?})
+  tools.writeFile(path, content)                       tools.glob(pattern, {path?, all?})
+  tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?, all?})
   tools.run(command, {cwd?, timeout?})
 
-Return shapes where a guess would cost a round trip: \`glob\` -> {paths, truncated},
-\`grep\` -> {matches, truncated}, \`listDir\` -> {path, entries, truncated}, \`run\` -> {code,
-output}. \`truncated\` means the result is partial, so narrow the search rather than
-trusting the count.
+Return shapes where a guess would cost a round trip: \`glob\` -> {paths, truncated, ignored},
+\`grep\` -> {matches, truncated, ignored}, \`listDir\` -> {path, entries, truncated}, \`run\` ->
+{code, output}. \`truncated\` means the result is partial, so narrow the search rather than
+trusting the count. \`ignored\` means .gitignore excluded files; pass \`all: true\` to search them.
 
 \`run\` runs ONE command, with no shell: no pipes, chaining, redirection, or globbing. Use
 \`cwd\` instead of \`cd\`, and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
