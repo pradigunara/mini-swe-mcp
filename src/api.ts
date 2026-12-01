@@ -278,6 +278,12 @@ NOT_A_DIRECTORY, IS_BINARY, AMBIGUOUS_MATCH, NO_MATCH, BLOCKED, TIMEOUT, BAD_ARG
   tools.editFile(path, old, new, {replaceAll?})        tools.grep(pattern, {path?, glob?, ignoreCase?, fixed?})
   tools.run(command, {cwd?, timeout?})
 
+Return shapes where a guess would cost a round trip: \`glob\` -> {paths, truncated},
+\`grep\` -> {matches, truncated}, \`listDir\` -> {path, entries, truncated}, \`run\` -> {code,
+output}. \`truncated\` means the result is partial, so narrow the search rather than
+trusting the count.
+
 \`run\` runs ONE command, with no shell: no pipes, chaining, redirection, or globbing. Use
 \`cwd\` instead of \`cd\`, and \`tools.glob\` instead of a glob argument. \`timeout\` is seconds,
-capped by the time left in the \`code\` call.`;
+capped by the time left in the \`code\` call. \`grep\`'s \`glob\` follows ripgrep: with no slash it
+matches the file name at any depth, so \`"*.ts"\` means TypeScript files anywhere under \`path\`.`;

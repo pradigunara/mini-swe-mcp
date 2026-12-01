@@ -123,12 +123,14 @@ check("edit replaces all", all.replaced === 2, `replaced=${all.replaced}`);
 const listed = listDir(".");
 check("lists dirs first", listed.entries[0]?.type === "dir", JSON.stringify(listed.entries[0]));
 const matched = glob("**/*.txt");
-check("globs recursively", matched.some((p) => p.includes("deep/new/thing.txt")), JSON.stringify(matched));
+check("globs recursively", matched.paths.some((p) => p.includes("deep/new/thing.txt")), JSON.stringify(matched));
+check("a complete glob is not truncated", matched.truncated === false, JSON.stringify(matched));
 
 const hits = grep("console\\.log", {});
-check("greps across subdirs", hits.some((h) => h.file.includes("sub/app.ts")), JSON.stringify(hits));
+check("greps across subdirs", hits.matches.some((h) => h.file.includes("sub/app.ts")), JSON.stringify(hits));
+check("a complete grep is not truncated", hits.truncated === false, JSON.stringify(hits));
 const fixedHits = grep("console.log(x)", { fixed: true });
-check("greps literally when fixed", fixedHits.length === 1, JSON.stringify(fixedHits));
+check("greps literally when fixed", fixedHits.matches.length === 1, JSON.stringify(fixedHits));
 
 // A glob with no slash filters by file name at any depth, the way `rg -g '*.ts'`
 // does. Matching it against the whole relative path meant `*.ts` only matched
@@ -137,15 +139,28 @@ check("greps literally when fixed", fixedHits.length === 1, JSON.stringify(fixed
 // same search found 22 files. Silently empty is the worst failure mode here,
 // because the model reports "no matches" and moves on.
 const nested = grep("console\\.log", { glob: "*.ts" });
-check("a bare glob matches at any depth", nested.length >= 1, JSON.stringify(nested));
+check("a bare glob matches at any depth", nested.matches.length >= 1, JSON.stringify(nested));
 const anchored = grep("console\\.log", { glob: "**/*.ts" });
-check("a slashed glob still matches on the path", anchored.length >= 1, JSON.stringify(anchored));
+check("a slashed glob still matches on the path", anchored.matches.length >= 1, JSON.stringify(anchored));
 const wrongType = grep("console\\.log", { glob: "*.md" });
-check("a non-matching glob still filters", wrongType.length === 0, JSON.stringify(wrongType));
+check("a non-matching glob still filters", wrongType.matches.length === 0, JSON.stringify(wrongType));
+
+// A capped result must say it is partial. Before this, 600 files reported exactly
+// 500 paths and 500 hits with nothing to distinguish that from a real total, and
+// an agent that counted results would have worked from a silent lie.
+const many = `${ROOT}/many`;
+mkdirSync(many, { recursive: true });
+for (let i = 0; i < 600; i += 1) writeFileSync(`${many}/f${i}.txt`, "needle\n");
+const cappedGlob = glob("*.txt", { path: many });
+check("caps a large glob", cappedGlob.paths.length === 500, `paths=${cappedGlob.paths.length}`);
+check("reports the glob as truncated", cappedGlob.truncated === true, JSON.stringify({ truncated: cappedGlob.truncated }));
+const cappedGrep = grep("needle", { path: many });
+check("caps a large grep", cappedGrep.matches.length === 500, `matches=${cappedGrep.matches.length}`);
+check("reports the grep as truncated", cappedGrep.truncated === true, JSON.stringify({ truncated: cappedGrep.truncated }));
 
 console.log("\n== code sandbox ==");
 const composed = await runCode(`
-  const files = tools.glob("**/*.txt");
+  const files = tools.glob("**/*.txt").paths;
   const results = [];
   for (const f of files) {
     try {
@@ -176,7 +191,7 @@ check("exposes run as a bare global", bareRun.ok && bareRun.result === "bare-glo
 
 const composedRun = await runCode(`
   const out = [];
-  for (const f of tools.glob("**/*.ts")) {
+  for (const f of tools.glob("**/*.ts").paths) {
     const r = await tools.run("wc -l " + f);
     out.push({ f, lines: r.output.trim() });
   }

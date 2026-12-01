@@ -268,6 +268,16 @@ with a slash is matched against the path relative to `path`. Before this, `*.ts`
 the whole relative path, which only matched files directly inside `path` and returned nothing for a
 nested tree — an empty result that read as "no matches" rather than as a filter mistake.
 
+**`glob` and `grep` return an object, and say when they stopped early.** `glob` gives
+`{paths, truncated}`, `grep` gives `{matches, truncated}`, matching `listDir`'s
+`{path, entries, truncated}`. The cap is 500 for all three. It used to be a bare array, which cannot
+carry the flag: `JSON.stringify` drops extra properties on an array, so a `truncated` attached to one
+is invisible to the client. A 600-file directory reported exactly 500 paths and 500 hits, with nothing
+to distinguish that from a real total.
+
+**Behaviour change:** `for (const f of tools.glob(...))` is now `for (const f of
+tools.glob(...).paths)`, and `grep(...).length` is now `grep(...).matches.length`.
+
 Failures throw, so they can be handled rather than parsed:
 
 ```js
@@ -282,7 +292,7 @@ A composition that would be three chained shell commands:
 
 ```js
 const results = [];
-for (const f of tools.glob("**/*.ts")) {
+for (const f of tools.glob("**/*.ts").paths) {
   try {
     const { content } = tools.readFile(f, { limit: 5 });
     results.push({ f, head: content.trim() });
@@ -909,5 +919,13 @@ case runs in a child process, because the module resolves the workspace root at 
   the per-field return shapes went, since the model reads the object it gets back, and the result
   framing was cut to the two pointer conventions that cannot be inferred. `tools/list` is now 3,228
   characters, about 807 tokens, on every request.
+- `v0.7.3` fixes `grep`'s `glob` filter, which matched the whole path relative to `path` while `*`
+  does not cross a slash. `glob: "*.ts"` therefore matched only files directly inside `path`, so a
+  nested tree returned nothing: `grep('pack', {path: 'lucia', glob: '*.ts'})` gave 0 hits where the
+  same search found 246. A slashless glob now matches the file name at any depth, like `rg -g '*.ts'`;
+  one containing a slash is still matched against the path. `glob` and `grep` also return
+  `{paths, truncated}` and `{matches, truncated}` now, because a bare array cannot carry a truncation
+  flag and a capped result was indistinguishable from a complete one. **Behaviour change:**
+  `tools.glob(...)` is now `tools.glob(...).paths`, and `grep(...)` is `grep(...).matches`.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

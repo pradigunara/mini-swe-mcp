@@ -165,7 +165,7 @@ for (const wrapper of ["rtk", "env", "xargs", "timeout 5 echo hi", "nice echo hi
 console.log(`\n[blocks the wrapper class] yes`);
 await call("code", {
   code: `
-  const files = tools.glob("**/*.txt");
+  const files = tools.glob("**/*.txt").paths;
   const out = [];
   for (const f of files) out.push({ f, head: tools.readFile(f, { limit: 1 }).content.trim() });
   return out;

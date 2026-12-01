@@ -5,7 +5,21 @@ import { ToolError, clip, confine, relative } from "./workspace.ts";
 
 export const MAX_READ_LINES = 2_000;
 const MAX_LIST_ENTRIES = 500;
+/**
+ * Search results are capped and say so.
+ *
+ * `listDir` already returned `{path, entries, truncated}`, so an object is this
+ * API's convention. An array cannot carry the flag: `JSON.stringify` drops extra
+ * properties on an array, so a `truncated` attached to one is invisible to the
+ * client. Measured before this: a 600-file directory reported exactly 500 paths
+ * and 500 grep hits with nothing to distinguish that from a real total, and an
+ * agent that then counted results, or concluded a file was absent, worked from a
+ * silent lie.
+ *
+ * All three caps are 500 so the limit is one number to remember.
+ */
 const MAX_GREP_HITS = 500;
+const MAX_GLOB_ENTRIES = 500;
 const SKIP_DIRS = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build"]);
 
 export type DirEntry = { name: string; type: "dir" | "file"; size?: number };
@@ -128,7 +142,10 @@ export function listDir(input = "."): { path: string; entries: DirEntry[]; trunc
   return { path: relative(target), entries, truncated: all.length > entries.length };
 }
 
-export function glob(pattern: string, options: { path?: string } = {}): string[] {
+export type GlobResult = { paths: string[]; truncated: boolean };
+export type GrepResult = { matches: GrepHit[]; truncated: boolean };
+
+export function glob(pattern: string, options: { path?: string } = {}): GlobResult {
   const base = confine(options.path ?? ".");
   try {
     if (!statSync(base).isDirectory()) throw new ToolError("NOT_A_DIRECTORY", `not a directory: ${options.path}`);
@@ -138,17 +155,21 @@ export function glob(pattern: string, options: { path?: string } = {}): string[]
   }
 
   const found: string[] = [];
+  let truncated = false;
   for (const match of new Bun.Glob(pattern).scanSync({ cwd: base, onlyFiles: true })) {
+    if (found.length >= MAX_GLOB_ENTRIES) {
+      truncated = true;
+      break;
+    }
     found.push(path.join(relative(base), match));
-    if (found.length >= MAX_LIST_ENTRIES) break;
   }
-  return found.sort();
+  return { paths: found.sort(), truncated };
 }
 
 export function grep(
   pattern: string,
   options: { path?: string; glob?: string; ignoreCase?: boolean; fixed?: boolean } = {},
-): GrepHit[] {
+): GrepResult {
   const base = confine(options.path ?? ".");
 
   const regex = new RegExp(options.fixed ? escapeRegex(pattern) : pattern, options.ignoreCase ? "i" : "");
@@ -165,10 +186,15 @@ export function grep(
   const matchByName = options.glob !== undefined && !options.glob.includes("/");
 
   const hits: GrepHit[] = [];
+  // Set only when the cap actually stopped the walk, so an exact-boundary result
+  // is not reported as cut. Under-reporting truncation is the failure worth
+  // avoiding: the model narrows a search it was told is partial, but it will
+  // trust a list it was told is complete.
+  let truncated = false;
   const walk = (dir: string): void => {
-    if (hits.length >= MAX_GREP_HITS) return;
+    if (truncated) return;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (hits.length >= MAX_GREP_HITS) return;
+      if (truncated) return;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) walk(full);
@@ -180,8 +206,11 @@ export function grep(
       const lines = readFileSync(full, "utf8").split("\n");
       for (let index = 0; index < lines.length; index += 1) {
         if (regex.test(lines[index] ?? "")) {
+          if (hits.length >= MAX_GREP_HITS) {
+            truncated = true;
+            return;
+          }
           hits.push({ file: relative(full), line: index + 1, text: lines[index] ?? "" });
-          if (hits.length >= MAX_GREP_HITS) return;
         }
       }
     }
@@ -202,7 +231,7 @@ export function grep(
   } else {
     walk(base);
   }
-  return hits;
+  return { matches: hits, truncated };
 }
 
 function escapeRegex(text: string): string {
