@@ -147,6 +147,28 @@ async function call(name: string, toolArgs: Record<string, unknown>): Promise<st
 
 // A trivial command still needs only one line, through the bare global.
 await call("code", { code: `return (await run("echo over-stdio")).output.trim();` });
+
+// The case this exists for: a command that outlives one call. The job is started
+// in one `code` call, which returns immediately, and finished in a later one. A
+// remote client caps a call below a build's runtime, so the alternative is asking
+// the user to come back and say "check".
+const startText = await call("code", { code: `return await run("sleep 4", { background: true });` });
+const handle = JSON.parse(startText.split("\n").filter((line) => line.startsWith("{"))[0]!) as {
+  id: string;
+  running: boolean;
+};
+console.log(`[background start returns at once] ${handle.running ? "yes" : "NO"}`);
+const pollText = await call("code", {
+  code: `return await job(${JSON.stringify(handle.id)}, { wait: 20 });`,
+});
+const finished = JSON.parse(pollText.split("\n").filter((line) => line.startsWith("{"))[0]!) as {
+  running: boolean;
+  code: number | null;
+};
+console.log(`[a later call finishes the job] ${finished.running === false && finished.code === 0 ? "yes" : "NO"}`);
+if (handle.running !== true || finished.running !== false || finished.code !== 0) {
+  throw new Error(`background job did not finish across calls: ${startText} | ${pollText}`);
+}
 await call("code", { code: `try { await run("sudo id"); } catch (e) { return e.code; }` });
 await call("code", { code: `try { await run("ls | head"); } catch (e) { return e.code; }` });
 

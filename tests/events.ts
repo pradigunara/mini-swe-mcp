@@ -45,6 +45,8 @@ function readEvents(path: string): Array<Record<string, unknown>> {
     tools.grep("alpha", { path: "." });
     tools.listDir(".");
     await run("true");
+    const handle = await run("true", { background: true });
+    await job(handle.id, { wait: 10 });
   `);
   check("the code call itself succeeded", result.ok, JSON.stringify(result.error ?? {}));
 
@@ -81,6 +83,13 @@ function readEvents(path: string): Array<Record<string, unknown>> {
   check("glob reports a path count", globDetail?.detail === "1 paths", String(globDetail?.detail));
   const grepDetail = events.find((event) => event.tool === "grep");
   check("grep reports a hit count", grepDetail?.detail === "1 hits", String(grepDetail?.detail));
+
+  // A background start has no exit code, so the summary must say `started` rather
+  // than read a field that is not there.
+  const startEvent = events.find((event) => event.tool === "run" && event.detail === "started");
+  check("a background start reports started", startEvent !== undefined, JSON.stringify(events.map((e) => `${e.tool}=${e.detail}`)));
+  const jobEvent = events.find((event) => event.tool === "job");
+  check("job reports its outcome", jobEvent?.detail === "exit 0", String(jobEvent?.detail));
 
   // The guard for the whole class: a summary is for a human reading one line, so
   // it must never contain the word `undefined`. That is what a shape change looks

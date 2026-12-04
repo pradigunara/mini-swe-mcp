@@ -113,10 +113,11 @@ scope.onmessage = async (event: MessageEvent<Inbound>) => {
   const api = createApi(remainingSeconds, discovery);
 
   try {
-    // `run` is bound as a bare global as well as tools.run, so a one-liner does
-    // not need the prefix: `return run("git status")`.
-    const fn = new AsyncFunction("tools", "run", code);
-    const result = await fn(api, api.run);
+    // `run` and `job` are bound as bare globals as well as tools.run, so a
+    // one-liner does not need the prefix: `return run("git status")`, and the
+    // poll that follows is `await job(id, {wait: 20})`.
+    const fn = new AsyncFunction("tools", "run", "job", code);
+    const result = await fn(api, api.run, api.job);
     scope.postMessage({
       ok: true,
       result: safeValue(result),

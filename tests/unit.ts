@@ -359,6 +359,116 @@ const escaped = await runCode(`
 `);
 check("documents that sandbox is not a boundary", escaped.ok, "worker has host access by design");
 
+// --- Background jobs ---
+// A remote client caps a call below what a build needs (the browser extension
+// bridge stops at 30s), so a long command has to outlive the call and be polled.
+// Each `runCode` below is a fresh worker, which is the property under test: the
+// job's state is a directory, so a different process can read it.
+console.log("\n== background jobs ==");
+{
+  const started = await runCode(`return await run("sleep 2", { background: true });`);
+  const handle = started.result as { id?: string; pid?: number; running?: boolean };
+  check(
+    "starts a background job",
+    started.ok && typeof handle?.id === "string" && handle?.running === true,
+    JSON.stringify(started.result),
+  );
+  check("reports a pid", typeof handle?.pid === "number", String(handle?.pid));
+  const id = handle.id!;
+
+  const running = await runCode(`return await job(${JSON.stringify(id)}, { wait: 0 });`);
+  const runningValue = running.result as { running?: boolean; code?: number | null };
+  check(
+    "reports a running job with no exit code yet",
+    runningValue?.running === true && runningValue?.code === null,
+    JSON.stringify(runningValue),
+  );
+
+  const finished = await runCode(`return await job(${JSON.stringify(id)}, { wait: 15 });`);
+  const finishedValue = finished.result as { running?: boolean; code?: number | null };
+  check(
+    "waits in a later call and reports the exit code",
+    finishedValue?.running === false && finishedValue?.code === 0,
+    JSON.stringify(finishedValue),
+  );
+
+  // The default has to be long enough to be useful on its own: a caller that
+  // omits `wait` should get a short job's result, not an immediate "running".
+  const defaulted = await runCode(
+    `const j = await run("sleep 2", { background: true }); return await job(j.id);`,
+  );
+  check(
+    "waits by default",
+    (defaulted.result as { running?: boolean; code?: number })?.running === false &&
+      (defaulted.result as { code?: number })?.code === 0,
+    JSON.stringify(defaulted.result),
+  );
+
+  // The property the whole design rests on: a `code` call that is killed must not
+  // kill the job. A worker is terminated at the end of its call, so a job started
+  // inside it is only safe because it is in its own session.
+  const survivor = await runCode(`return await run("sleep 3", { background: true });`);
+  const survivorId = (survivor.result as { id: string }).id;
+  const killed = await runCode(`await job(${JSON.stringify(survivorId)}, { wait: 0 }); while (true) {}`, 1);
+  check("a runaway call is still killed", killed.timedOut === true, JSON.stringify(killed.error ?? {}));
+  const afterKill = await runCode(`return await job(${JSON.stringify(survivorId)}, { wait: 20 });`);
+  check(
+    "the job survives the killed call",
+    (afterKill.result as { running?: boolean; code?: number })?.running === false &&
+      (afterKill.result as { code?: number })?.code === 0,
+    JSON.stringify(afterKill.result),
+  );
+
+  // A poll must never be the thing that gets killed: the wait is clamped to the
+  // call budget, so a caller with 2s left gets an immediate "running" instead of
+  // a TIMEOUT that loses an answer the job already had.
+  const short = await runCode(`return await job(${JSON.stringify(survivorId)}, { wait: 30 });`, 2);
+  check(
+    "a poll is clamped to the call instead of being killed",
+    short.ok && short.timedOut === false,
+    JSON.stringify(short.error ?? short.result),
+  );
+
+  const output = await runCode(
+    `const j = await run("echo job-hello", { background: true }); return await job(j.id, { wait: 10 });`,
+  );
+  check(
+    "captures output",
+    String((output.result as { output?: string })?.output).includes("job-hello"),
+    JSON.stringify(output.result),
+  );
+
+  const failed = await runCode(
+    `const j = await run("git rev-parse --verify nope", { background: true }); return await job(j.id, { wait: 10 });`,
+  );
+  check("captures a non-zero exit code", (failed.result as { code?: number })?.code === 128, JSON.stringify(failed.result));
+
+  // A missing program must finish the job rather than leaving it "running" for
+  // ever, which is what an unhandled spawn error would do.
+  const missing = await runCode(
+    `const j = await run("definitely-not-a-program", { background: true }); return await job(j.id, { wait: 10 });`,
+  );
+  check("reports a missing program as 127", (missing.result as { code?: number })?.code === 127, JSON.stringify(missing.result));
+
+  const cwd = await runCode(
+    `const j = await run("pwd", { background: true, cwd: "." }); return await job(j.id, { wait: 10 });`,
+  );
+  check(
+    "runs in the requested cwd",
+    String((cwd.result as { output?: string })?.output).trim() === ROOT,
+    JSON.stringify(cwd.result),
+  );
+
+  const unknown = await runCode(`try { await job("../../etc/passwd"); } catch (e) { return e.code; }`);
+  check("rejects an unknown job id", unknown.result === "NOT_FOUND", JSON.stringify(unknown.result));
+
+  const blocked = await runCode(`try { await run("sudo id", { background: true }); } catch (e) { return e.code; }`);
+  check("validates before starting", blocked.result === "BLOCKED", JSON.stringify(blocked.result));
+
+  const escaped = await runCode(`try { await run("pwd", { background: true, cwd: "/etc" }); } catch (e) { return e.code; }`);
+  check("confines the job cwd", escaped.result === "ESCAPES_ROOT", JSON.stringify(escaped.result));
+}
+
 // --- The description is a type declaration, so it must stay true ---
 // Two shipped bugs came from a model guessing a shape: `matches[].file` when every
 // other tool said `path`, and an activity summary reading `.length` off a result
@@ -401,6 +511,15 @@ check("documents that sandbox is not a boundary", escaped.ok, "worker has host a
   // A declared class would let `e instanceof ToolError` type check and then throw,
   // because the sandbox binds only `tools` and `run`.
   check("ToolError is an interface, not a class", API_DOC.includes("interface ToolError") && !API_DOC.includes("class ToolError"));
+
+  // The background pair is new API, so it gets the same treatment: every field a
+  // caller reads has to be named, and the rule that makes it usable has to be
+  // stated where the model reads it.
+  for (const key of ["id", "pid", "running", "code", "output", "ms"]) {
+    check(`job documents its "${key}" field`, API_DOC.includes(key), "missing from description");
+  }
+  check("documents the background option", API_DOC.includes("background: true"));
+  check("tells the model never to ask the user to check", API_DOC.includes("Never ask the user to check"));
 }
 
 console.log(`\n${failures === 0 ? "ALL PASSED" : `${failures} FAILURE(S)`}`);

@@ -12,7 +12,7 @@ Three tools:
 | --- | --- |
 | `init` | Project instructions, personal instructions, the workspace layout, git status, and the skill list. Call once per session. |
 | `skill` | Discover and load reusable instruction sets from `~/.agents/skills`. |
-| `code` | Run JavaScript with `run`, `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and `grep` in scope. |
+| `code` | Run JavaScript with `run`, `job`, `readFile`, `writeFile`, `editFile`, `listDir`, `glob`, and `grep` in scope. |
 
 There is deliberately no separate command tool. A `run` tool was removed in `v0.2.3`: its schema cost
 about 195 tokens in `tools/list`, which a client sends on every request, to save about 5 output tokens
@@ -206,7 +206,7 @@ Comments are reserved for what a type cannot express: `run` has no shell, `grep`
 `glob` is top level only, and a leading `!` excludes.
 
 `ToolError` is an `interface`, not a `class`, and that is not stylistic. The sandbox binds only
-`tools` and `run`, so `typeof ToolError` is `undefined` there even though the thrown error's
+`tools`, `run`, and `job`, so `typeof ToolError` is `undefined` there even though the thrown error's
 constructor carries that name. A declared class would let `e instanceof ToolError` pass a type check
 and then throw at runtime; TypeScript rejects `instanceof` against an interface, so the mistake
 cannot be written.
@@ -272,6 +272,39 @@ return await run("bun run test", { timeout: 600 });
 A timed-out `run` returns normally with `timedOut: true` and exit code 137, so you can branch on it.
 The command's process group is killed, so a backgrounded child is not left behind. When the outer
 `code` budget is exhausted instead, the result is a `TIMEOUT` error naming the setting to raise.
+
+### Work that outlives one call
+
+Some clients cap a call far below what a build, an install, or a test suite needs. The browser
+extension bridge stops at 30 seconds, and that limit is compiled into the bundle, so no setting here
+can raise it. A command that runs longer than the call is cut off, and the usual workaround is to
+background it and then ask the user to come back later and say "check".
+
+`run(cmd, { background: true })` removes the second half of that. It starts the command in its own
+session, so the process survives the worker that started it, and returns a handle at once:
+
+```js
+const job = await run("bun run build", { background: true });
+// { id: "bdbada9b4aed95e3", pid: 19648, running: true }
+```
+
+`job(id, { wait })` then waits up to `wait` seconds for it to finish, and reports the same shape
+either way. The default is 30 seconds, which covers a typical build step without running past a
+client's call cap:
+
+```js
+return await job(job.id, { wait: 30 });
+// { id: "bdbada9b4aed95e3", running: false, code: 0, output: "...", ms: 61004 }
+```
+
+While it runs, `running` is `true`, `code` is `null`, and `output` is the tail of what it has written
+so far. The wait never runs past the end of the current call, so a short poll is safe. If the job is
+still running when the call returns, poll it again in the next call: the state is a directory under
+`$TMPDIR/tinyswe-mcp-jobs`, not memory in the server, so any later call reads it.
+
+Three things do not apply to a background job: `timeout` (there is no call to cap it), rtk filtering,
+and `timedOut` on the result. The exit code is in `code`, and `127` means the program was not found.
+To stop one, `run("kill " + job.pid)`.
 
 
 A trivial command costs one line. These are rejected, with an error that names the operator:
@@ -1005,6 +1038,8 @@ case runs in a child process, because the module resolves the workspace root at 
 | `src/serialize.ts` | Compact JSON in a `<code_return>` frame, uniform arrays compacted to `{fields, rows}`, multi-line text lifted into `<ref>` blocks. |
 | `src/skills.ts` | Skill discovery, frontmatter parsing, contained reads, script execution. |
 | `src/sandbox-worker.ts` | Runs caller code with the tool API in scope. |
+| `src/jobs.ts` | Background jobs: start one, read its state from a directory. |
+| `src/job.ts` | The launcher that runs a background job in its own session and records the exit code. |
 | `src/api.ts` | The sandbox API plus the doc string the model reads, kept together so they cannot drift. |
 
 ## Notes
@@ -1144,5 +1179,11 @@ case runs in a child process, because the module resolves the workspace root at 
   contains, so a model reading `entries[0].name` was guessing; both recent bugs were shape guesses.
   Costs 556 characters. `ToolError` is declared as an `interface`, because a declared class would let
   `e instanceof ToolError` type check and then throw: the sandbox binds only `tools` and `run`.
+- `v0.9.0` adds background jobs: `run(cmd, {background: true})` starts a command in its own session
+  and returns a handle, and `job(id, {wait})` waits for it and reports its exit code and output. A
+  client that caps a call (the browser extension bridge stops at 30s) can no longer cut a build off,
+  and the model no longer has to ask the user to come back and say "check". The job's state is a
+  directory under `$TMPDIR/tinyswe-mcp-jobs`, so it outlives the `code` worker and the server process;
+  both were verified by terminating each and polling the job afterwards.
 - The MCP TypeScript SDK v2 is `@modelcontextprotocol/server` (2.4.x) with `McpServer` and
   `registerTool`. v1 examples that import `@modelcontextprotocol/sdk` will not apply.

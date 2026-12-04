@@ -3,6 +3,7 @@ import path from "node:path";
 import { DEFAULT_TIMEOUT, MAX_TIMEOUT, runCommand } from "./command.ts";
 import { emit } from "./events.ts";
 import { discoverInstructions } from "./instructions.ts";
+import { startBackground, readJob } from "./jobs.ts";
 import { editFile, glob, grep, listDir, readFile, writeFile } from "./tools.ts";
 import { confine, workspaceRoot } from "./workspace.ts";
 
@@ -63,7 +64,13 @@ function summarise(tool: string, value: unknown): string {
       case "grep":
         return count(record.matches, "hits", record.truncated);
       case "run":
+        // A background start has no exit code yet. Reading `code` anyway would
+        // print "exit undefined", which is the bug that hid in this switch for
+        // two releases.
+        if (record.running === true) return "started";
         return record.timedOut ? `exit ${record.code} timeout` : `exit ${record.code}`;
+      case "job":
+        return record.running === true ? "running" : `exit ${record.code}`;
       default:
         return "";
     }
@@ -168,8 +175,16 @@ function timed<R>(
 export function createApi(remainingSeconds?: () => number, discovery?: Discovery) {
   const run = (
     command: string,
-    options: { cwd?: string; timeout?: number; raw?: boolean } = {},
-  ) => runCommand(command, { ...options, cap: remainingSeconds?.() });
+    options: { cwd?: string; timeout?: number; raw?: boolean; background?: boolean } = {},
+  ) => {
+    if (options.background === true) return startBackground(command, options);
+    return runCommand(command, {
+      cwd: options.cwd,
+      timeout: options.timeout,
+      raw: options.raw,
+      cap: remainingSeconds?.(),
+    });
+  };
 
   /** The directory a path argument lives in, resolved, or undefined. */
   const dirOf = (input: string): string | undefined => {
@@ -266,8 +281,12 @@ export function createApi(remainingSeconds?: () => number, discovery?: Discovery
     // `run` deliberately does not discover. It is a shell command, and the path
     // it touches is only knowable from its arguments; guessing there would fire
     // on every `git status`. File tools know the directory, so they carry it.
-    run: (command: string, options: { cwd?: string; timeout?: number; raw?: boolean } = {}) =>
-      timed("run", command, () => run(command, options)),
+    run: (
+      command: string,
+      options: { cwd?: string; timeout?: number; raw?: boolean; background?: boolean } = {},
+    ) => timed("run", command, () => run(command, options)),
+    job: (id: string, options: { wait?: number } = {}) =>
+      timed("job", id, () => readJob(id, options.wait, remainingSeconds?.())),
   };
 }
 
@@ -296,7 +315,7 @@ export type SandboxApi = ReturnType<typeof createApi>;
  * `ToolError` binding: a declared class would let `e instanceof ToolError` type
  * check and then throw at runtime.
  */
-export const API_DOC = `Paths are relative to the workspace root. \`run\` is also a bare global.
+export const API_DOC = `Paths are relative to the workspace root. \`run\` and \`job\` are also bare globals.
 
 /** Thrown, not constructible in the sandbox. */
 interface ToolError extends Error {
@@ -326,6 +345,16 @@ declare const tools: {
    *  timeout is seconds, capped by the time left in this call. */
   run(command: string, o?: { cwd?: string; timeout?: number; raw?: boolean }):
     { code: number; output: string; timedOut: boolean; cwd: string; ms: number; argv: string[] };
+  /** background:true starts it in its own session and returns at once, outliving this call. */
+  run(command: string, o: { background: true; cwd?: string }):
+    { id: string; pid: number; running: true };
+  /** Waits up to \`wait\` seconds (default 30, never past this call) for a background job.
+   *  While it runs, code is null and output is what it has written so far. */
+  job(id: string, o?: { wait?: number }):
+    { id: string; running: boolean; code: number | null; output: string; ms: number };
 };
 
-truncated: partial result. ignored: .gitignore was applied.`;
+truncated: partial result. ignored: .gitignore was applied.
+Long work: the client caps a call, so a build or server must outlive one.
+run(cmd, {background:true}), then job(id, {wait:30}); a later call with the same id keeps
+waiting. Never ask the user to check a process.`;

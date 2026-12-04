@@ -295,8 +295,12 @@ export function clampTimeout(timeout: number | undefined, cap?: number): number 
   return Math.max(1, Math.min(value, ceiling));
 }
 
-/** `setsid` puts the command in its own process group so a timeout can reap children too. */
-function groupLeaderPrefix(): string[] {
+/**
+ * `setsid` puts the command in its own process group so a timeout can reap
+ * children too. Background jobs rely on the same prefix for a second reason: a
+ * new session survives the worker that started it.
+ */
+export function groupLeaderPrefix(): string[] {
   try {
     return statSync("/usr/bin/setsid").isFile() ? ["setsid"] : [];
   } catch {
